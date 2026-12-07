@@ -1,0 +1,103 @@
+timestamp=2026-12-07T21:48:47.890Z level=INFO run=f89de07a message="cli starting" version=2.4.4 channel=latest local=false args="[\"serve\",\"--stdio\",\"--port\",\"0\"]" role=cli
+timestamp=2026-12-07T21:48:48.148Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode type=directory ignores=6 http.span=54 role=server
+timestamp=2026-12-07T21:48:48.151Z level=INFO run=f89de07a message="watcher subscribe" path=/etc type=entries ignores=0 http.span=57 role=server
+timestamp=2026-12-07T21:48:48.152Z level=INFO run=f89de07a message="watcher started" path=/etc type=entries backend=node ignores=0 http.span=58 role=server
+timestamp=2026-12-07T21:48:48.152Z level=INFO run=f89de07a message="watcher subscribe" path=/ type=entries ignores=0 http.span=58 role=server
+timestamp=2026-12-07T21:48:48.152Z level=INFO run=f89de07a message="watcher started" path=/ type=entries backend=node ignores=0 http.span=58 role=server
+timestamp=2026-12-07T21:48:48.152Z level=INFO run=f89de07a message="watcher subscribe" path=/home type=entries ignores=0 http.span=58 role=server
+timestamp=2026-12-07T21:48:48.152Z level=INFO run=f89de07a message="watcher started" path=/home type=entries backend=node ignores=0 http.span=58 role=server
+timestamp=2026-12-07T21:48:48.152Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa type=entries ignores=0 http.span=58 role=server
+timestamp=2026-12-07T21:48:48.153Z level=INFO run=f89de07a message="watcher started" path=/home/mwa type=entries backend=node ignores=0 http.span=59 role=server
+timestamp=2026-12-07T21:48:48.153Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/llm type=entries ignores=0 http.span=59 role=server
+timestamp=2026-12-07T21:48:48.153Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/llm type=entries backend=node ignores=0 http.span=59 role=server
+timestamp=2026-12-07T21:48:48.153Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/llm/remote type=entries ignores=0 http.span=59 role=server
+timestamp=2026-12-07T21:48:48.153Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/llm/remote type=entries backend=node ignores=0 http.span=59 role=server
+timestamp=2026-12-07T21:48:48.162Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode type=directory backend=inotify ignores=6 http.span=68 role=server
+timestamp=2026-12-07T21:48:48.178Z level=INFO run=f89de07a message="location services booted" directory=/home/mwa/llm/remote workspaceID=undefined durationMs=74 http.span=84 role=server
+timestamp=2026-12-07T21:48:48.186Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/host-setup.ts entrypoint=file:///home/mwa/.config/opencode/plugins/host-setup.ts http.span=92 role=server
+timestamp=2026-12-07T21:48:48.189Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode/plugins/host-setup.ts type=file ignores=0 http.span=95 role=server
+timestamp=2026-12-07T21:48:48.189Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode/plugins/host-setup.ts type=file backend=node ignores=0 http.span=95 role=server
+timestamp=2026-12-07T21:48:48.190Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/llm-tunnel.ts entrypoint=file:///home/mwa/.config/opencode/plugins/llm-tunnel.ts http.span=96 role=server
+timestamp=2026-12-07T21:48:48.191Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode/plugins/llm-tunnel.ts type=file ignores=0 http.span=97 role=server
+timestamp=2026-12-07T21:48:48.191Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode/plugins/llm-tunnel.ts type=file backend=node ignores=0 http.span=97 role=server
+timestamp=2026-12-07T21:48:48.191Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/notify.ts entrypoint=file:///home/mwa/.config/opencode/plugins/notify.ts http.span=97 role=server
+timestamp=2026-12-07T21:48:48.194Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode/plugins/notify.ts type=file ignores=0 http.span=100 role=server
+timestamp=2026-12-07T21:48:48.194Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode/plugins/notify.ts type=file backend=node ignores=0 http.span=100 role=server
+timestamp=2026-12-07T21:48:48.195Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/rtk.ts entrypoint=file:///home/mwa/.config/opencode/plugins/rtk.ts http.span=101 role=server
+timestamp=2026-12-07T21:48:48.196Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode/plugins/rtk.ts type=file ignores=0 http.span=102 role=server
+timestamp=2026-12-07T21:48:48.196Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode/plugins/rtk.ts type=file backend=node ignores=0 http.span=102 role=server
+timestamp=2026-12-07T21:48:48.202Z level=INFO run=a737d1ef message="event stream connecting" component=client attempt=0 role=cli
+timestamp=2026-12-07T21:48:48.203Z level=INFO run=f89de07a msg="loading plugin" id=@tarquinen/opencode-dcp@latest entrypoint=file:///home/mwa/.cache/opencode/npm/@tarquinen/opencode-dcp@latest/1796498033789/node_modules/@tarquinen/opencode-dcp/dist/index.js http.span=109 role=server
+timestamp=2026-12-07T21:48:48.227Z level=INFO run=f89de07a msg="loading plugin" id=opencode-plugin-searxng entrypoint=file:///home/mwa/.cache/opencode/npm/opencode-plugin-searxng@latest/1796655403362/node_modules/opencode-plugin-searxng/src/index.js http.span=133 role=server
+timestamp=2026-12-07T21:48:48.238Z level=INFO run=a737d1ef message="plugin reconciliation started" component=plugin id=1 role=cli
+timestamp=2026-12-07T21:48:48.246Z level=INFO run=a737d1ef message="event stream connected" component=client role=cli
+timestamp=2026-12-07T21:48:48.263Z level=INFO run=a737d1ef message="plugin reconciliation completed" component=plugin id=1 durationMs=25 plugins=14 role=cli
+timestamp=2026-12-07T21:48:48.344Z level=INFO run=a737d1ef message="update check" current=2.4.4 latest=2.4.5 role=cli
+timestamp=2026-12-07T21:48:48.344Z level=INFO run=a737d1ef message="OpenCode update available" current=2.4.4 latest=2.4.5 action=notify role=cli
+timestamp=2026-12-07T21:48:48.530Z level=INFO run=a737d1ef message="plugin reconciliation started" component=plugin id=2 role=cli
+timestamp=2026-12-07T21:48:48.531Z level=INFO run=a737d1ef message="plugin reconciliation completed" component=plugin id=2 durationMs=1 plugins=14 role=cli
+timestamp=2026-12-07T21:48:48.545Z level=INFO run=a737d1ef message="plugin reconciliation started" component=plugin id=3 role=cli
+timestamp=2026-12-07T21:48:48.547Z level=INFO run=a737d1ef message="plugin reconciliation completed" component=plugin id=3 durationMs=2 plugins=14 role=cli
+timestamp=2026-12-07T21:48:48.655Z level=INFO run=a737d1ef message="plugin reconciliation started" component=plugin id=4 role=cli
+timestamp=2026-12-07T21:48:48.656Z level=INFO run=a737d1ef message="plugin reconciliation completed" component=plugin id=4 durationMs=1 plugins=14 role=cli
+timestamp=2026-12-07T21:48:48.996Z level=INFO run=f89de07a message=event event.id=evt_2527b19e3001hEH7G5A42ieWN9 event.created=1796680128995 event.type=config.updated event.location.directory=/home/mwa/llm/remote event.location.workspaceID=undefined event.data={} http.span=902 role=server
+[host-setup] hostname=mwanartix -> remote mode (provider "remote")
+timestamp=2026-12-07T21:48:49.106Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode/AGENTS.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.107Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.107Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.claude/CLAUDE.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.107Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/llm/remote/AGENTS.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.107Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/llm/remote/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/llm/remote/CLAUDE.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/llm/remote/CLAUDE.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/llm/AGENTS.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/llm/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/llm/CLAUDE.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/llm/CLAUDE.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/AGENTS.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/CLAUDE.md type=file ignores=0
+timestamp=2026-12-07T21:48:49.108Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/CLAUDE.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.127Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode/skill type=file ignores=0
+timestamp=2026-12-07T21:48:49.128Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.128Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/.config/opencode/skills type=file ignores=0
+timestamp=2026-12-07T21:48:49.128Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/.config/opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-07T21:48:49.150Z level=INFO run=f89de07a message=event event.id=evt_2527b1a7e0015MPBgozTEQMpG2 event.created=1796680129150 event.type=provider.updated event.location.directory=/home/mwa/llm/remote event.location.workspaceID=undefined event.data={} http.span=1056 role=server
+timestamp=2026-12-07T21:48:49.155Z level=INFO run=f89de07a message=event event.id=evt_2527b1a83001TvuOzotK3QHJox event.created=1796680129155 event.type=model.updated event.location.directory=/home/mwa/llm/remote event.location.workspaceID=undefined event.data={} http.span=1061 role=server
+timestamp=2026-12-07T21:48:49.164Z level=INFO run=f89de07a message=event event.id=evt_2527b1a8c001qDzQUcHY0bk3zA event.created=1796680129164 event.type=agent.updated event.location.directory=/home/mwa/llm/remote event.location.workspaceID=undefined event.data={} http.span=1070 role=server
+timestamp=2026-12-07T21:48:49.164Z level=INFO run=f89de07a message=event event.id=evt_2527b1a8c002f191OkjlkTg4bs event.created=1796680129164 event.type=command.updated event.location.directory=/home/mwa/llm/remote event.location.workspaceID=undefined event.data={} http.span=1070 role=server
+timestamp=2026-12-07T21:48:49.209Z level=INFO run=f89de07a message="watcher subscribe" path=/home/mwa/llm/remote/.git/HEAD type=file ignores=0 http.span=1115 role=server
+timestamp=2026-12-07T21:48:49.210Z level=INFO run=f89de07a message="watcher started" path=/home/mwa/llm/remote/.git/HEAD type=file backend=node ignores=0 http.span=1116 role=server
+2026-12-07T21:48:49.260Z [llm-tunnel] port 18080 already healthy; not starting ssh
+timestamp=2026-12-07T21:48:49.268Z level=INFO run=a737d1ef message="plugin reconciliation started" component=plugin id=5 role=cli
+timestamp=2026-12-07T21:48:49.316Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/host-setup.ts entrypoint=file:///home/mwa/.config/opencode/plugins/host-setup.ts http.span=1222 role=server
+timestamp=2026-12-07T21:48:49.317Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/llm-tunnel.ts entrypoint=file:///home/mwa/.config/opencode/plugins/llm-tunnel.ts http.span=1223 role=server
+timestamp=2026-12-07T21:48:49.317Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/notify.ts entrypoint=file:///home/mwa/.config/opencode/plugins/notify.ts http.span=1223 role=server
+timestamp=2026-12-07T21:48:49.317Z level=INFO run=f89de07a msg="loading plugin" id=/home/mwa/.config/opencode/plugins/rtk.ts entrypoint=file:///home/mwa/.config/opencode/plugins/rtk.ts http.span=1223 role=server
+timestamp=2026-12-07T21:48:49.318Z level=INFO run=f89de07a msg="loading plugin" id=@tarquinen/opencode-dcp@latest entrypoint=file:///home/mwa/.cache/opencode/npm/@tarquinen/opencode-dcp@latest/1796498033789/node_modules/@tarquinen/opencode-dcp/dist/index.js http.span=1224 role=server
+timestamp=2026-12-07T21:48:49.319Z level=INFO run=f89de07a msg="loading plugin" id=opencode-plugin-searxng entrypoint=file:///home/mwa/.cache/opencode/npm/opencode-plugin-searxng@latest/1796655403362/node_modules/opencode-plugin-searxng/src/index.js http.span=1225 role=server
+timestamp=2026-12-07T21:48:49.459Z level=INFO run=a737d1ef message="plugin reconciliation completed" component=plugin id=5 durationMs=191 plugins=15 role=cli
+2026-12-07T21:48:59.177Z [llm-tunnel] port 18080 already healthy; not starting ssh
+timestamp=2026-12-07T21:49:13.190Z level=INFO run=f89de07a message="Sent HTTP response" http.span=24965 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-07T21:49:13.226Z level=INFO run=f89de07a message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-07T21:49:13.226Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/llm/remote/.git/HEAD type=file http.span=25132 role=server
+timestamp=2026-12-07T21:49:13.230Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode/plugins/rtk.ts type=file http.span=25136 role=server
+timestamp=2026-12-07T21:49:13.230Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode/plugins/notify.ts type=file http.span=25136 role=server
+timestamp=2026-12-07T21:49:13.230Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode/plugins/llm-tunnel.ts type=file http.span=25136 role=server
+timestamp=2026-12-07T21:49:13.231Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode/plugins/host-setup.ts type=file http.span=25137 role=server
+timestamp=2026-12-07T21:49:13.232Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode/skill type=file role=server
+timestamp=2026-12-07T21:49:13.232Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode/skills type=file role=server
+timestamp=2026-12-07T21:49:13.234Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/CLAUDE.md type=file role=server
+timestamp=2026-12-07T21:49:13.234Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/AGENTS.md type=file role=server
+timestamp=2026-12-07T21:49:13.234Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/llm/CLAUDE.md type=file role=server
+timestamp=2026-12-07T21:49:13.234Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/llm/AGENTS.md type=file role=server
+timestamp=2026-12-07T21:49:13.234Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/llm/remote/CLAUDE.md type=file role=server
+timestamp=2026-12-07T21:49:13.235Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/llm/remote/AGENTS.md type=file role=server
+timestamp=2026-12-07T21:49:13.235Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode/AGENTS.md type=file role=server
+2026-12-07T21:49:13.235Z [llm-tunnel] stopped
+timestamp=2026-12-07T21:49:13.243Z level=INFO run=f89de07a message="watcher stopped" path=/etc type=entries http.span=25149 role=server
+timestamp=2026-12-07T21:49:13.243Z level=INFO run=f89de07a message="watcher stopped" path=/ type=entries http.span=25149 role=server
+timestamp=2026-12-07T21:49:13.243Z level=INFO run=f89de07a message="watcher stopped" path=/home type=entries http.span=25149 role=server
+timestamp=2026-12-07T21:49:13.243Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa type=entries http.span=25149 role=server
+timestamp=2026-12-07T21:49:13.243Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/llm type=entries http.span=25149 role=server
+timestamp=2026-12-07T21:49:13.243Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/llm/remote type=entries http.span=25149 role=server
+timestamp=2026-12-07T21:49:13.243Z level=INFO run=f89de07a message="watcher stopped" path=/home/mwa/.config/opencode type=directory http.span=25149 role=server
