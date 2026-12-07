@@ -4,23 +4,28 @@ One bundle that works unchanged on the GPU box (`deserts.mwaaa.fr`) and on
 remote client machines. OpenCode picks the right setup at startup from the
 hostname — no env vars, no templating, no manual edits.
 
+Remote clients run **the same agents on the same models** as the GPU box;
+only the provider URL differs (direct `:8080` on-box vs. `:18080` over an
+SSH tunnel to the GPU box).
+
 ## How it works
 
-`client/opencode/opencode.json` defines **both** providers:
+`client/opencode/opencode.json` defines **both** providers, serving the same
+models (`qwen4-fast` REAP50 32K, `qwen4-precise` IQ3_XXS 64K):
 
-| provider | baseURL | models |
+| provider | baseURL | used on |
 |---|---|---|
-| `local`  | `http://127.0.0.1:8080/v1` (on-box llama.cpp) | `qwen4-fast` (REAP50, 32K), `qwen4-precise` (IQ3_XXS, 64K) |
-| `remote` | `http://127.0.0.1:18080/v1` (SSH tunnel → deserts`:8080`) | `gemma-4-12b`, `ornith-1-5-9b` |
+| `local`  | `http://127.0.0.1:8080/v1` (on-box llama.cpp) | the GPU box itself |
+| `remote` | `http://127.0.0.1:18080/v1` (SSH tunnel → deserts`:8080`) | all other machines |
 
 The **host-setup** plugin (auto-loaded from `~/.config/opencode/plugins/`)
 compares `os.hostname()` (case-insensitive) with `deserts.mwaaa.fr`:
 
 - **On the GPU box → local mode**: keeps `local`, strips `remote`, default
-  model `local/qwen4-fast`, no tunnel started.
+  model `local/qwen4-precise`, no tunnel started.
 - **Anywhere else → remote mode**: keeps `remote`, strips `local`, remaps
-  agents (`local`→`remote/gemma-4-12b`, `precise`→`remote/ornith-1-5-9b`),
-  default `remote/gemma-4-12b`.
+  agent model refs (`local/*` → `remote/*`, same model names), default
+  `remote/qwen4-precise`.
 
 The **llm-tunnel** plugin keeps the SSH tunnel alive
 (`127.0.0.1:18080` → `deserts.mwaaa.fr:8080`) on remote clients and skips
@@ -49,7 +54,7 @@ Secrets are never committed (`.gitignore`: `secrets/`, `*.key`, `*.pem`,
 client/opencode/
   opencode.json          unified config (both providers, agents, plugins)
   dcp.jsonc              context-pruning plugin config
-  agents/*.md            agent prompts (local, precise, orchestrator)
+  agents/*.md            agent prompts (precise, orchestrator)
   plugins/host-setup.ts  bootstrap: mode detection, key fetch, provider/model fixups
   plugins/llm-tunnel.ts  SSH tunnel manager (skips on the target host)
   plugins/rtk.ts         tooling plugin
@@ -71,15 +76,14 @@ the service afterwards (`opencode service restart`) or start a fresh session.
 
 ## Agents
 
-- **local** — fast local-first coding agent. GPU box: `qwen4-fast`;
-  remote clients: `remote/gemma-4-12b`.
-- **precise** — long/hard sessions, larger context. GPU box:
-  `qwen4-precise` (64K); remote clients: `remote/ornith-1-5-9b`.
+- **precise** (default) — the coding agent (Qwen4 IQ3_XXS, 64K). GPU box:
+  `local/qwen4-precise`; remote clients: the same agent on
+  `remote/qwen4-precise` over the tunnel.
 - **bigpickle / orchestrator** — OpenCode cloud models; need OpenCode auth.
 
 Note: the GPU box's llama.cpp router keeps **one** model loaded
-(`--models-max 1`); loading another evicts the current one. Prefer
-`qwen4-precise` for interactive sessions so evictions are rare.
+(`--models-max 1`); loading another evicts the current one. `qwen4-precise`
+is the resident model for interactive sessions.
 
 Caveat: an explicit `-m provider/model` resolves from the raw config even if
 a provider was stripped at runtime; rely on the default agent/model (or the

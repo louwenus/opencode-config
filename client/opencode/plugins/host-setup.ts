@@ -39,10 +39,11 @@ const REPO_KEY_PATH = join(homedir(), "llm", "remote", "secrets", "local.key")
 const SCP_SOURCE = "deserts.mwaaa.fr:.config/opencode/local.key"
 const SCP_TIMEOUT_MS = 20_000
 
-// Agent model remap applied on remote hosts (the local provider is gone).
+// Fallback agent remap for remote hosts (the local provider is gone): same
+// model names, only the provider changes — the tunnel reaches the same
+// llama.cpp server. Used only if editor.list() is unavailable.
 const REMOTE_AGENT_MODELS: Record<string, string> = {
-  local: "remote/gemma-4-12b",
-  precise: "remote/ornith-1-5-9b",
+  precise: "remote/qwen4-precise",
 }
 
 export function isLocalHost(name: string = hostname()): boolean {
@@ -169,7 +170,8 @@ export const HostSetupPlugin = {
       if (ctx.model?.transform) {
         await ctx.model.transform((editor: any) => {
           try {
-            editor.default.set(activeProvider, local ? "qwen4-fast" : "gemma-4-12b")
+            // Same model on both ends of the tunnel; only the provider differs.
+            editor.default.set(activeProvider, "qwen4-precise")
           } catch (err) {
             console.error(`[host-setup] could not set default model: ${String(err)}`)
           }
@@ -178,10 +180,20 @@ export const HostSetupPlugin = {
 
       if (!local && ctx.agent?.transform) {
         await ctx.agent.transform((editor: any) => {
-          for (const [id, model] of Object.entries(REMOTE_AGENT_MODELS)) {
+          // The tunnel reaches the same server, so agents keep their model
+          // name — only the provider prefix changes (local/ -> remote/).
+          let ids: string[] = Object.keys(REMOTE_AGENT_MODELS)
+          try {
+            const listed = typeof editor.list === "function" ? editor.list() : null
+            if (listed instanceof Map) ids = [...listed.keys()]
+          } catch {}
+          for (const id of ids) {
             try {
               editor.update(id, (agent: any) => {
-                agent.model = model
+                const model = agent?.model
+                if (typeof model === "string" && model.startsWith("local/")) {
+                  agent.model = `remote/${model.slice("local/".length)}`
+                }
               })
             } catch (err) {
               console.error(`[host-setup] could not remap agent "${id}" model: ${String(err)}`)
