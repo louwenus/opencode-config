@@ -1,0 +1,6 @@
+# Secrets — never committed
+secrets/
+*.key
+*.pem
+*.env
+client/opencode/opencode/local.key

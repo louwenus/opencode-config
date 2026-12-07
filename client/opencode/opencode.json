@@ -1,0 +1,139 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "local",
+  "providers": {
+    "local": {
+      "name": "Local llama.cpp (on-box)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "{file:~/.config/opencode/local.key}"
+      },
+      "models": {
+        "qwen4-fast": {
+          "modelID": "qwen4-fast",
+          "name": "Qwen4 35B REAP50 (fast, 32K)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        },
+        "qwen4-precise": {
+          "modelID": "qwen4-precise",
+          "name": "Qwen4 35B IQ3_XXS (precise, 64K)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 65536,
+            "output": 16384
+          }
+        }
+      }
+    },
+    "remote": {
+      "name": "llama.cpp @ deserts (SSH tunnel)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:18080/v1",
+        "apiKey": "{file:~/.config/opencode/local.key}"
+      },
+      "models": {
+        "gemma-4-12b": {
+          "modelID": "gemma-4-12b-it-qat-q4_0",
+          "name": "Gemma 4 12B (remote)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        },
+        "ornith-1-5-9b": {
+          "modelID": "Ornith-1.5-9B-Q6_K",
+          "name": "Ornith 1.5 9B (remote coding)",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        }
+      }
+    }
+  },
+  "agents": {
+    "local": {
+      "mode": "primary",
+      "model": "local/qwen4-fast",
+      "description": "Fast local-first coding agent (Qwen4 REAP50, 32K). For quick edits and short tasks; use precise for long or hard sessions."
+    },
+    "precise": {
+      "mode": "primary",
+      "model": "local/qwen4-precise",
+      "description": "Precise local coding agent (Qwen4 IQ3_XXS, 64K). Use for long agent sessions, harder reasoning, and larger contexts."
+    },
+    "bigpickle": {
+      "mode": "subagent",
+      "model": "opencode/big-pickle",
+      "description": "Escalate hard, ambiguous, architecture-heavy, or repeated-failure tasks to Big Pickle. The workspace is shared."
+    },
+    "orchestrator": {
+      "mode": "primary",
+      "model": "opencode/big-pickle",
+      "description": "Planning orchestrator on Big Pickle. Plans and handles complex multi-step work; local work runs through the local or precise agents."
+    }
+  },
+  "plugins": [
+    "@tarquinen/opencode-dcp@latest",
+    {
+      "package": "opencode-plugin-searxng",
+      "options": {
+        "url": "https://deserts.mwaaa.fr/search"
+      }
+    }
+  ],
+  "tool_output": {
+    "max_lines": 500,
+    "max_bytes": 32768
+  },
+  "compaction": {
+    "auto": true,
+    "keep": {
+      "tokens": 6000
+    },
+    "buffer": "10%"
+  },
+  "websearch": {
+    "provider": "searxng"
+  }
+}
