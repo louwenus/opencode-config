@@ -3,6 +3,9 @@
 One bundle that works unchanged on the GPU box (`deserts.mwaaa.fr`) and on
 remote client machines. No env vars, no templating, no manual edits.
 
+Machine topology (deserts / vm / mwanartix, ssh-agent + reachability rules):
+see [`HOSTS.md`](HOSTS.md).
+
 Remote clients run **the same agents on the same models** as the GPU box.
 The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`
 — and ONE web search backend — SearXNG @ `http://127.0.0.1:8888/search`:
@@ -92,6 +95,7 @@ stale agent files not in the bundle, and fetches the bearer key if missing.
 ## Layout
 
 ```
+HOSTS.md             # machine topology + reachability rules
 client/opencode/
   opencode.json      # static unified config (one provider, agents, plugins)
   dcp.jsonc          # dcp plugin settings
