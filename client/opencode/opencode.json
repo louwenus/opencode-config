@@ -29,7 +29,7 @@
         },
         "qwen4-precise": {
           "modelID": "qwen4-precise",
-          "name": "Qwen4 35B IQ3_XXS (precise, 64K)",
+          "name": "Qwen4 35B IQ3_XXS (precise, 59K)",
           "capabilities": {
             "tools": true,
             "input": [
@@ -40,7 +40,7 @@
             ]
           },
           "limit": {
-            "context": 65536,
+            "context": 59000,
             "output": 16384
           }
         }
@@ -51,7 +51,7 @@
     "precise": {
       "mode": "primary",
       "model": "local/qwen4-precise",
-      "description": "Precise coding agent (Qwen4 IQ3_XXS, 64K). Use for long agent sessions, harder reasoning, and larger contexts. Remote machines reach the same server through the SSH tunnel (llm-tunnel plugin binds 127.0.0.1:8080)."
+      "description": "Precise coding agent (Qwen4 IQ3_XXS, 59K window). Use for long agent sessions, harder reasoning, and larger contexts. Remote machines reach the same server through the SSH tunnel (llm-tunnel plugin binds 127.0.0.1:8080)."
     },
     "bigpickle": {
       "mode": "subagent",

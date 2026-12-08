@@ -41,7 +41,7 @@
   },
 
   "experimental": {
-    "allowSubAgents": false,
+    "allowSubAgents": true,
     "customPrompts": false
   }
 }

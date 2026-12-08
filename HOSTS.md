@@ -24,3 +24,7 @@ Rules:
   `sudo -n` fails by design, `sudo -n -u serv` is passwordless. See
   `~/llm/RUNBOOK.md` ("Root access") for the batch-then-wait policy when the
   user is unavailable.
+- **Packages:** install from the distro repo with plain `sudo` (`pacman -S`
+  on Artix, `apt-get install` on Ubuntu). Prefer a real package over
+  unpacking an archive; the AVR toolchain (`avr-gcc`, `avr-binutils`,
+  `avr-libc`) is a package on both hosts.
