@@ -35,14 +35,18 @@ missing key only causes 401s, never a crash).
 
 llama.cpp on the GPU box requires a Bearer token. The key lives at
 `~/.config/opencode/local.key` (chmod 600) and is read by the config via
-`{file:...}` at parse time, so it must exist BEFORE OpenCode starts:
+`{file:...}` at parse time.
 
 1. `install.sh` fetches it when missing, in this order:
    a. already present → use it
    b. copy from this repo's `secrets/local.key`
    c. `scp deserts.mwaaa.fr:.config/opencode/local.key`
-2. The host-setup plugin repeats the same steps at startup as a safety net
-   (a key fetched here becomes effective from the NEXT startup).
+2. The host-setup plugin repeats the same steps at startup as a safety net.
+   If it fetches the key mid-run, OpenCode's config watcher re-reads
+   `opencode.json` the moment the key file appears, `{file:...}` resolves,
+   and the key is sent within the SAME run — no restart needed
+   (verified on v2.4.5, probe run #4: missing key at startup → plugin
+   copies it → watcher re-parse → authenticated request → exit 0).
 
 `secrets/` is gitignored, so fresh clones rely on the scp fallback (requires
 SSH access to deserts).
@@ -73,7 +77,7 @@ stale agent files not in the bundle, and fetches the bearer key if missing.
 client/opencode/
   opencode.json      # static unified config (one provider, agents, plugins)
   dcp.jsonc          # dcp plugin settings
-  agents/            # precise.md, bigpickle.md, orchestrator.md
+  agents/            # precise.md, orchestrator.md (bigpickle is defined in opencode.json)
   plugins/           # host-setup.ts, llm-tunnel.ts, rtk.ts (auto-loaded)
 install.sh           # install into ~/.config/opencode (+ backup, key fetch)
 tunnel.sh            # manual SSH tunnel helper

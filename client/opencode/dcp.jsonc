@@ -1,23 +1,25 @@
 {
   "$schema": "https://raw.githubusercontent.com/Opencode-DCP/opencode-dynamic-context-pruning/master/dcp.schema.json",
 
-  // Local models have a 32k window. DCP's defaults (100k/50k) would never
-  // fire before OpenCode's own compaction, so both thresholds are lowered.
+  // Thresholds are percentages of each session model's context window
+  // (resolved per-model at runtime): 55%/30% ~= 35K/19K on the 64K precise
+  // agent, 18K/10K on the 32K fast agent. Keeps DCP below OpenCode's native
+  // compaction (~90% with buffer 10%) without firing at 37% of the window.
   "enabled": true,
   "autoUpdate": true,
   "debug": false,
   "pruneNotification": "minimal",
-  "pruneNotificationType": "chat",
+  "pruneNotificationType": "toast",
 
   "compress": {
     "mode": "range",
     "permission": "allow",
     "showCompression": false,
     "summaryBuffer": true,
-    "maxContextLimit": 24000,
-    "minContextLimit": 12000,
-    "nudgeFrequency": 4,
-    "iterationNudgeThreshold": 12,
+    "maxContextLimit": "55%",
+    "minContextLimit": "30%",
+    "nudgeFrequency": 6,
+    "iterationNudgeThreshold": 20,
     "nudgeForce": "soft",
     "protectTags": false,
     "protectUserMessages": false
