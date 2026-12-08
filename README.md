@@ -19,7 +19,9 @@ The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`
 
 `client/opencode/opencode.json` is static and hostname-independent: one
 provider (`local`, models `qwen4-fast` REAP50 32K and `qwen4-precise`
-IQ3_XXS 64K), agents `precise` (default), `bigpickle`, `orchestrator`.
+IQ3_XXS 59K — the llama.cpp slot is 59000 tokens), agents `precise`
+(default), `bigpickle`, `orchestrator`, the local workers `qwen` and
+`qwen-fast`, and the read-only `verifier`.
 
 The **llm-tunnel** plugin (auto-loaded from `~/.config/opencode/plugins/`)
 compares `os.hostname()` (case-insensitive) with `deserts.mwaaa.fr` and keeps
@@ -84,6 +86,23 @@ opencode service restart    # or restart the TUI
 `/tmp/opencode/backup-<timestamp>`, installs config/agents/plugins, removes
 stale agent files not in the bundle, and fetches the bearer key if missing.
 
+## Toolchains and packages
+
+Install tools from the distro repositories; do not unpack `.deb` or
+`.pkg.tar.zst` files by hand when a package exists. `sudo` is plain
+interactive sudo (the user confirms through the forwarded agent).
+
+- AVR firmware builds (rust-keyboard, and the oracle at
+  `~/audits/rust-keyboard/repo`): `avr-gcc`, `avr-binutils` and `avr-libc`
+  from the repos (`pacman -S` on Artix/Arch, `gcc-avr avr-libc` on Ubuntu),
+  plus the `rust-src` component for the pinned nightly.
+- `lufa-rs` bindgen is the only manual step: point clang at avr-libc with
+  `BINDGEN_EXTRA_CLANG_ARGS`. Arch: `-I/usr/avr/include`. Ubuntu:
+  `-I/usr/lib/avr/include -I/usr/include/<multiarch>` (for example
+  `aarch64-linux-gnu` on vm).
+- Verified with `cargo check --workspace` on both hosts; a warm build is
+  ~10-30 s.
+
 ## Manual tunnel (without the plugin)
 
 ```sh
@@ -99,7 +118,8 @@ HOSTS.md             # machine topology + reachability rules
 client/opencode/
   opencode.json      # static unified config (one provider, agents, plugins)
   dcp.jsonc          # dcp plugin settings
-  agents/            # precise.md, orchestrator.md (bigpickle is defined in opencode.json)
+  agents/            # precise, orchestrator, qwen, qwen-fast, verifier
+                     # (bigpickle is defined in opencode.json)
   plugins/           # host-setup.ts, llm-tunnel.ts, rtk.ts (auto-loaded)
 install.sh           # install into ~/.config/opencode (+ backup, key fetch)
 tunnel.sh            # manual SSH tunnel helper
