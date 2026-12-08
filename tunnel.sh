@@ -1,11 +1,11 @@
 #!/bin/sh
-# tunnel.sh - reach this box's llama.cpp server from another machine.
+# tunnel.sh - reach this box's llama.cpp server and SearXNG from another machine.
 #
-# The model server is bound to 127.0.0.1 only. This script forwards a local
-# port to it over SSH, so the API stays private and the bearer key never
+# Both services are bound to 127.0.0.1 only. This script forwards a local
+# port to each over SSH, so the APIs stay private and the bearer key never
 # crosses the network in clear text.
 #
-#   ./tunnel.sh                 # forward 127.0.0.1:8080 -> server 127.0.0.1:8080
+#   ./tunnel.sh                 # forward 8080 (llama.cpp) + 8888 (SearXNG)
 #   ./tunnel.sh check           # is the tunnel answering? (401 = up, needs key)
 #   LLM_TUNNEL_HOST=my.host ./tunnel.sh
 #   LLM_TUNNEL_HOST=mwaserv ./tunnel.sh   # any ~/.ssh/config alias works too
@@ -17,6 +17,8 @@
 #   LLM_TUNNEL_LOCAL_PORT  local listen port    (default 8080, matches opencode.json)
 #   LLM_TUNNEL_REMOTE_HOST remote target host   (default 127.0.0.1)
 #   LLM_TUNNEL_REMOTE_PORT remote target port   (default 8080)
+#   LLM_TUNNEL_SEARCH_LOCAL_PORT  local SearXNG listen port (default 8888, matches opencode.json)
+#   LLM_TUNNEL_SEARCH_REMOTE_PORT remote SearXNG port       (default 8888)
 #   LLM_TUNNEL_REQUIRED_AGENT_KEY_FINGERPRINT
 #                          if set, only attempt ssh when this key is in agent
 set -eu
@@ -26,13 +28,15 @@ USER=${LLM_TUNNEL_USER:-}
 LOCAL_PORT=${LLM_TUNNEL_LOCAL_PORT:-8080}
 REMOTE_HOST=${LLM_TUNNEL_REMOTE_HOST:-127.0.0.1}
 REMOTE_PORT=${LLM_TUNNEL_REMOTE_PORT:-8080}
+SEARCH_LOCAL_PORT=${LLM_TUNNEL_SEARCH_LOCAL_PORT:-8888}
+SEARCH_REMOTE_PORT=${LLM_TUNNEL_SEARCH_REMOTE_PORT:-8888}
 REQUIRED_AGENT_KEY_FINGERPRINT=${LLM_TUNNEL_REQUIRED_AGENT_KEY_FINGERPRINT:-SHA256:9aUpCfcpbQap4JnigGEgw6WjwmY8c5CUKoRRdlz4CAg}
 
 DEST=$HOST
 [ -n "$USER" ] && DEST="$USER@$HOST"
 
 usage() {
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 case "${1:-}" in
@@ -57,7 +61,8 @@ case "${1:-}" in
     *) echo "tunnel.sh: unknown argument '$1' (try --help)" >&2; exit 2 ;;
 esac
 
-echo "Forwarding 127.0.0.1:$LOCAL_PORT -> $DEST:$REMOTE_HOST:$REMOTE_PORT"
+echo "Forwarding 127.0.0.1:$LOCAL_PORT -> $DEST:$REMOTE_HOST:$REMOTE_PORT (llama.cpp)"
+echo "Forwarding 127.0.0.1:$SEARCH_LOCAL_PORT -> $DEST:$REMOTE_HOST:$SEARCH_REMOTE_PORT (SearXNG)"
 echo "Leave this running. Ctrl-C to stop."
 echo
 
@@ -91,6 +96,7 @@ while :; do
         -o TCPKeepAlive=yes \
         -o ConnectTimeout=10 \
         -L "127.0.0.1:$LOCAL_PORT:$REMOTE_HOST:$REMOTE_PORT" \
+        -L "127.0.0.1:$SEARCH_LOCAL_PORT:$REMOTE_HOST:$SEARCH_REMOTE_PORT" \
         "$DEST" || rc=$?
     [ "$rc" -eq 0 ] && break
 

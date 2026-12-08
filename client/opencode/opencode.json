@@ -69,7 +69,7 @@
     {
       "package": "opencode-plugin-searxng",
       "options": {
-        "url": "https://deserts.mwaaa.fr/search"
+        "url": "http://127.0.0.1:8888/search"
       }
     }
   ],

@@ -4,12 +4,13 @@ One bundle that works unchanged on the GPU box (`deserts.mwaaa.fr`) and on
 remote client machines. No env vars, no templating, no manual edits.
 
 Remote clients run **the same agents on the same models** as the GPU box.
-The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`:
+The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`
+— and ONE web search backend — SearXNG @ `http://127.0.0.1:8888/search`:
 
-| host | what answers on `127.0.0.1:8080` |
-|---|---|
-| the GPU box | the on-box llama.cpp router (direct) |
-| any other machine | the SSH tunnel the llm-tunnel plugin keeps alive (`127.0.0.1:8080` → `deserts.mwaaa.fr:8080`) |
+| host | what answers on `127.0.0.1:8080` | what answers on `127.0.0.1:8888` |
+|---|---|---|
+| the GPU box | the on-box llama.cpp router (direct) | the on-box SearXNG (direct) |
+| any other machine | SSH tunnel (llm-tunnel plugin) → deserts `127.0.0.1:8080` | SSH tunnel (llm-tunnel plugin) → deserts `127.0.0.1:8888` |
 
 ## How it works
 
@@ -19,9 +20,26 @@ IQ3_XXS 64K), agents `precise` (default), `bigpickle`, `orchestrator`.
 
 The **llm-tunnel** plugin (auto-loaded from `~/.config/opencode/plugins/`)
 compares `os.hostname()` (case-insensitive) with `deserts.mwaaa.fr` and keeps
-the SSH tunnel alive on every other machine; on the GPU box it skips itself
-entirely. Env overrides: `LLM_TUNNEL_DISABLED=1`, `LLM_TUNNEL_HOST`,
-`LLM_TUNNEL_LOCAL_PORT`, `LLM_TUNNEL_REMOTE_PORT`, …
+two SSH forwards alive on every other machine — `127.0.0.1:8080` for
+llama.cpp and `127.0.0.1:8888` for SearXNG — each supervised independently,
+so a failure on one port never takes the other down; on the GPU box it skips
+itself entirely. Env overrides: `LLM_TUNNEL_DISABLED=1`, `LLM_TUNNEL_HOST`,
+`LLM_TUNNEL_LOCAL_PORT`, `LLM_TUNNEL_REMOTE_PORT`,
+`LLM_TUNNEL_SEARCH_LOCAL_PORT`, `LLM_TUNNEL_SEARCH_REMOTE_PORT`, …
+
+### Web search
+
+`opencode.json` sets `websearch.provider: "searxng"` and points the
+`opencode-plugin-searxng` plugin at `http://127.0.0.1:8888/search` (the
+plugin appends `/search`, giving `/search/search` — the endpoint SearXNG
+serves under its `/search` root). On the GPU box that URL is answered
+directly; on remote clients the llm-tunnel plugin's `8888` forward makes
+SearXNG see the request as coming from `127.0.0.1`, which is on its
+limiter's `pass_ip` whitelist — tunneled clients get unlimited,
+un-throttled searches with no API key (the plugin cannot send one anyway).
+
+Note: if a server is saved via Settings → Web search on a client, that
+saved connection takes precedence over the bundle's `options.url`.
 
 The **host-setup** plugin only logs the detected mode and makes sure the
 bearer key exists (see below). It deliberately does NOT rewrite providers,
@@ -66,7 +84,7 @@ stale agent files not in the bundle, and fetches the bearer key if missing.
 ## Manual tunnel (without the plugin)
 
 ```sh
-./tunnel.sh           # forward 127.0.0.1:8080 -> deserts 127.0.0.1:8080
+./tunnel.sh           # forward 127.0.0.1:8080 + 127.0.0.1:8888 -> deserts loopback
 ./tunnel.sh check     # is it up? (401 = up, needs key)
 ./test-tunnel.sh      # full round-trip test with the bearer key
 ```
