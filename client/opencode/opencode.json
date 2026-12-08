@@ -3,7 +3,7 @@
   "default_agent": "precise",
   "providers": {
     "local": {
-      "name": "Local llama.cpp (on-box)",
+      "name": "llama.cpp @ deserts (direct or via SSH tunnel)",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:8080/v1",
@@ -45,57 +45,13 @@
           }
         }
       }
-    },
-    "remote": {
-      "name": "llama.cpp @ deserts (SSH tunnel)",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {
-        "baseURL": "http://127.0.0.1:18080/v1",
-        "apiKey": "{file:~/.config/opencode/local.key}"
-      },
-      "models": {
-        "qwen4-fast": {
-          "modelID": "qwen4-fast",
-          "name": "Qwen4 35B REAP50 (remote, 32K)",
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 32768,
-            "output": 8192
-          }
-        },
-        "qwen4-precise": {
-          "modelID": "qwen4-precise",
-          "name": "Qwen4 35B IQ3_XXS (remote, 64K)",
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 65536,
-            "output": 16384
-          }
-        }
-      }
     }
   },
   "agents": {
     "precise": {
       "mode": "primary",
       "model": "local/qwen4-precise",
-      "description": "Precise coding agent (Qwen4 IQ3_XXS, 64K). Use for long agent sessions, harder reasoning, and larger contexts. Remote clients run the same agent over the SSH tunnel."
+      "description": "Precise coding agent (Qwen4 IQ3_XXS, 64K). Use for long agent sessions, harder reasoning, and larger contexts. Remote machines reach the same server through the SSH tunnel (llm-tunnel plugin binds 127.0.0.1:8080)."
     },
     "bigpickle": {
       "mode": "subagent",

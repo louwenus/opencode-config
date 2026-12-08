@@ -2,29 +2,35 @@
 //
 // Loaded automatically by OpenCode from ~/.config/opencode/plugins/.
 //
-// One static config (client/opencode/opencode.json) defines BOTH providers:
-//   local  -> http://127.0.0.1:8080/v1   (on-box llama.cpp, deserts.mwaaa.fr)
-//   remote -> http://127.0.0.1:18080/v1  (SSH tunnel to deserts, other hosts)
+// Architecture (single static config, no runtime rewriting):
 //
-// This plugin decides which one applies, using os.hostname() (case-insensitive):
-//   hostname == deserts.mwaaa.fr  -> local mode  (direct 8080, no tunnel)
-//   otherwise                     -> remote mode (tunnel on 18080, kept alive
-//                                                    by the llm-tunnel plugin)
+//   opencode.json defines exactly ONE provider:
+//     local -> http://127.0.0.1:8080/v1
 //
-// What it does at startup, in order:
-//   1. Ensures the bearer key exists at ~/.config/opencode/local.key:
+//   On deserts.mwaaa.fr that port is the on-box llama.cpp router. On every
+//   other host the llm-tunnel plugin binds the SAME local port
+//   (127.0.0.1:8080 -> deserts.mwaaa.fr:8080 over SSH), so the static config
+//   works identically everywhere and agents always reference local/*.
+//
+//   Why nothing is rewritten at runtime: OpenCode v2.4.x runs plugin
+//   transforms BEFORE config-defined providers/agents register (verified
+//   empirically — the transform editors see an empty registry), so provider
+//   stripping, agent remapping and apiKey injection via transforms cannot
+//   affect config entities. Everything hostname-aware is therefore either
+//   static (install.sh) or lives in the llm-tunnel plugin, which gates on
+//   os.hostname() at runtime.
+//
+// This plugin's remaining jobs:
+//   1. Log the detected mode (local vs remote) for diagnostics.
+//   2. Ensure the bearer key exists at ~/.config/opencode/local.key:
 //      a. already present            -> use it
 //      b. repo copy present          -> copy from ~/llm/remote/secrets/local.key
 //      c. otherwise                  -> scp from deserts.mwaaa.fr (timeout,
-//         errors ignored — a missing key only causes 401s, never a crash)
-//   2. Removes the provider that does not apply to this host, so stale
-//      models never show up in model pickers.
-//   3. Sets settings.apiKey at runtime (config {file:} substitution happens
-//      at parse time, before plugins load, so a key fetched in step 1 would
-//      not be picked up otherwise).
-//   4. Sets the default model for the mode.
-//   5. On remote hosts, remaps agent model refs (local/* -> remote/*) so the
-//      inline agents keep working after the local provider is removed.
+//         errors ignored — a missing key only causes 401s, never a crash).
+//      Note: the config's {file:} substitution happens at parse time, so a
+//      key fetched here is picked up from the NEXT startup onward;
+//      install.sh fetches it up front so the first run already works.
+//   3. Warn (never crash) when the key is missing.
 //
 // Everything is best-effort: any failure is logged and OpenCode continues.
 
@@ -38,13 +44,6 @@ const KEY_PATH = join(homedir(), ".config", "opencode", "local.key")
 const REPO_KEY_PATH = join(homedir(), "llm", "remote", "secrets", "local.key")
 const SCP_SOURCE = "deserts.mwaaa.fr:.config/opencode/local.key"
 const SCP_TIMEOUT_MS = 20_000
-
-// Fallback agent remap for remote hosts (the local provider is gone): same
-// model names, only the provider changes — the tunnel reaches the same
-// llama.cpp server. Used only if editor.list() is unavailable.
-const REMOTE_AGENT_MODELS: Record<string, string> = {
-  precise: "remote/qwen4-precise",
-}
 
 export function isLocalHost(name: string = hostname()): boolean {
   return name.trim().toLowerCase() === LOCAL_HOST
@@ -121,85 +120,14 @@ export const HostSetupPlugin = {
   async setup(ctx: any) {
     try {
       const local = isLocalHost()
-      const activeProvider = local ? "local" : "remote"
-      const inactiveProvider = local ? "remote" : "local"
-      console.error(`[host-setup] hostname=${hostname()} -> ${local ? "local" : "remote"} mode (provider "${activeProvider}")`)
+      console.error(
+        `[host-setup] hostname=${hostname()} -> ${local ? "local" : "remote"} mode ` +
+          `(provider "local" @ 127.0.0.1:8080, ${local ? "direct on-box llama.cpp" : "SSH tunnel via llm-tunnel plugin"})`,
+      )
 
       const key = await ensureKey()
       if (!key) {
-        console.error("[host-setup] WARNING: no bearer key available; provider requests will fail with 401")
-      }
-
-      if (ctx.provider?.transform) {
-        await ctx.provider.transform((editor: any) => {
-          // Note: editor.remove() does not detach config-defined providers,
-          // so strip the inactive provider's models instead — model selection
-          // resolves through the (transformed) registry.
-          try {
-            const record = editor.get(inactiveProvider)
-            const models = record?.models
-            if (models) {
-              for (const modelID of models.keys()) {
-                try {
-                  editor.models.remove(inactiveProvider, modelID)
-                } catch (err) {
-                  console.error(`[host-setup] could not remove model ${inactiveProvider}/${modelID}: ${String(err)}`)
-                }
-              }
-            }
-          } catch (err) {
-            console.error(`[host-setup] could not strip models of "${inactiveProvider}": ${String(err)}`)
-          }
-          try {
-            editor.remove(inactiveProvider)
-          } catch (err) {
-            console.error(`[host-setup] could not remove provider "${inactiveProvider}": ${String(err)}`)
-          }
-          if (key) {
-            try {
-              editor.update(activeProvider, (provider: any) => {
-                provider.settings = { ...(provider.settings ?? {}), apiKey: key }
-              })
-            } catch (err) {
-              console.error(`[host-setup] could not set apiKey on "${activeProvider}": ${String(err)}`)
-            }
-          }
-        })
-      }
-
-      if (ctx.model?.transform) {
-        await ctx.model.transform((editor: any) => {
-          try {
-            // Same model on both ends of the tunnel; only the provider differs.
-            editor.default.set(activeProvider, "qwen4-precise")
-          } catch (err) {
-            console.error(`[host-setup] could not set default model: ${String(err)}`)
-          }
-        })
-      }
-
-      if (!local && ctx.agent?.transform) {
-        await ctx.agent.transform((editor: any) => {
-          // The tunnel reaches the same server, so agents keep their model
-          // name — only the provider prefix changes (local/ -> remote/).
-          let ids: string[] = Object.keys(REMOTE_AGENT_MODELS)
-          try {
-            const listed = typeof editor.list === "function" ? editor.list() : null
-            if (listed instanceof Map) ids = [...listed.keys()]
-          } catch {}
-          for (const id of ids) {
-            try {
-              editor.update(id, (agent: any) => {
-                const model = agent?.model
-                if (typeof model === "string" && model.startsWith("local/")) {
-                  agent.model = `remote/${model.slice("local/".length)}`
-                }
-              })
-            } catch (err) {
-              console.error(`[host-setup] could not remap agent "${id}" model: ${String(err)}`)
-            }
-          }
-        })
+        console.error("[host-setup] WARNING: no bearer key available; model requests will fail with 401")
       }
     } catch (err) {
       // Never break OpenCode startup because of bootstrap issues.

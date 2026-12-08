@@ -3,10 +3,10 @@
 #
 # Run ./tunnel.sh in another terminal first.
 #   ./test-tunnel.sh
-#   LLM_TUNNEL_LOCAL_PORT=18080 KEY_FILE=~/.config/opencode/local.key ./test-tunnel.sh
+#   LLM_TUNNEL_LOCAL_PORT=8080 KEY_FILE=~/.config/opencode/local.key ./test-tunnel.sh
 set -eu
 
-BASE=${LLM_BASE_URL:-http://127.0.0.1:${LLM_TUNNEL_LOCAL_PORT:-18080}}
+BASE=${LLM_BASE_URL:-http://127.0.0.1:${LLM_TUNNEL_LOCAL_PORT:-8080}}
 KEY_FILE=${KEY_FILE:-$HOME/.config/opencode/local.key}
 
 printf 'base: %s\n' "$BASE"

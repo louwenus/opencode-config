@@ -1,90 +1,82 @@
 # opencode-config — unified, hostname-aware OpenCode config
 
 One bundle that works unchanged on the GPU box (`deserts.mwaaa.fr`) and on
-remote client machines. OpenCode picks the right setup at startup from the
-hostname — no env vars, no templating, no manual edits.
+remote client machines. No env vars, no templating, no manual edits.
 
-Remote clients run **the same agents on the same models** as the GPU box;
-only the provider URL differs (direct `:8080` on-box vs. `:18080` over an
-SSH tunnel to the GPU box).
+Remote clients run **the same agents on the same models** as the GPU box.
+The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`:
+
+| host | what answers on `127.0.0.1:8080` |
+|---|---|
+| the GPU box | the on-box llama.cpp router (direct) |
+| any other machine | the SSH tunnel the llm-tunnel plugin keeps alive (`127.0.0.1:8080` → `deserts.mwaaa.fr:8080`) |
 
 ## How it works
 
-`client/opencode/opencode.json` defines **both** providers, serving the same
-models (`qwen4-fast` REAP50 32K, `qwen4-precise` IQ3_XXS 64K):
+`client/opencode/opencode.json` is static and hostname-independent: one
+provider (`local`, models `qwen4-fast` REAP50 32K and `qwen4-precise`
+IQ3_XXS 64K), agents `precise` (default), `bigpickle`, `orchestrator`.
 
-| provider | baseURL | used on |
-|---|---|---|
-| `local`  | `http://127.0.0.1:8080/v1` (on-box llama.cpp) | the GPU box itself |
-| `remote` | `http://127.0.0.1:18080/v1` (SSH tunnel → deserts`:8080`) | all other machines |
+The **llm-tunnel** plugin (auto-loaded from `~/.config/opencode/plugins/`)
+compares `os.hostname()` (case-insensitive) with `deserts.mwaaa.fr` and keeps
+the SSH tunnel alive on every other machine; on the GPU box it skips itself
+entirely. Env overrides: `LLM_TUNNEL_DISABLED=1`, `LLM_TUNNEL_HOST`,
+`LLM_TUNNEL_LOCAL_PORT`, `LLM_TUNNEL_REMOTE_PORT`, …
 
-The **host-setup** plugin (auto-loaded from `~/.config/opencode/plugins/`)
-compares `os.hostname()` (case-insensitive) with `deserts.mwaaa.fr`:
+The **host-setup** plugin only logs the detected mode and makes sure the
+bearer key exists (see below). It deliberately does NOT rewrite providers,
+agents or models at runtime: OpenCode v2.4.x runs plugin transforms before
+config-defined entities register, so such edits cannot take effect.
 
-- **On the GPU box → local mode**: keeps `local`, strips `remote`, default
-  model `local/qwen4-precise`, no tunnel started.
-- **Anywhere else → remote mode**: keeps `remote`, strips `local`, remaps
-  agent model refs (`local/*` → `remote/*`, same model names), default
-  `remote/qwen4-precise`.
-
-The **llm-tunnel** plugin keeps the SSH tunnel alive
-(`127.0.0.1:18080` → `deserts.mwaaa.fr:8080`) on remote clients and skips
-itself entirely on the GPU box. Env overrides: `LLM_TUNNEL_DISABLED=1`,
-`LLM_TUNNEL_HOST`, `LLM_TUNNEL_LOCAL_PORT`, `LLM_TUNNEL_REMOTE_PORT`, …
-
-Everything the plugins do is best-effort: failures are logged and OpenCode
-continues (a missing key only causes 401s, never a crash).
+Everything is best-effort: failures are logged and OpenCode continues (a
+missing key only causes 401s, never a crash).
 
 ## Bearer key
 
 llama.cpp on the GPU box requires a Bearer token. The key lives at
-`~/.config/opencode/local.key` (chmod 600) and is fetched by host-setup at
-startup when missing, in this order:
+`~/.config/opencode/local.key` (chmod 600) and is read by the config via
+`{file:...}` at parse time, so it must exist BEFORE OpenCode starts:
 
-1. already present → use it
-2. copy from this repo's `secrets/local.key`
-3. `scp deserts.mwaaa.fr:~/.config/opencode/local.key`
+1. `install.sh` fetches it when missing, in this order:
+   a. already present → use it
+   b. copy from this repo's `secrets/local.key`
+   c. `scp deserts.mwaaa.fr:.config/opencode/local.key`
+2. The host-setup plugin repeats the same steps at startup as a safety net
+   (a key fetched here becomes effective from the NEXT startup).
 
-Secrets are never committed (`.gitignore`: `secrets/`, `*.key`, `*.pem`,
-`*.env`).
+`secrets/` is gitignored, so fresh clones rely on the scp fallback (requires
+SSH access to deserts).
+
+## Install
+
+```sh
+git clone git@github.com:louwenus/opencode-config.git ~/llm/remote   # or pull
+cd ~/llm/remote && ./install.sh
+opencode service restart    # or restart the TUI
+```
+
+`install.sh` backs up the existing `~/.config/opencode` to
+`/tmp/opencode/backup-<timestamp>`, installs config/agents/plugins, removes
+stale agent files not in the bundle, and fetches the bearer key if missing.
+
+## Manual tunnel (without the plugin)
+
+```sh
+./tunnel.sh           # forward 127.0.0.1:8080 -> deserts 127.0.0.1:8080
+./tunnel.sh check     # is it up? (401 = up, needs key)
+./test-tunnel.sh      # full round-trip test with the bearer key
+```
 
 ## Layout
 
 ```
 client/opencode/
-  opencode.json          unified config (both providers, agents, plugins)
-  dcp.jsonc              context-pruning plugin config
-  agents/*.md            agent prompts (precise, orchestrator)
-  plugins/host-setup.ts  bootstrap: mode detection, key fetch, provider/model fixups
-  plugins/llm-tunnel.ts  SSH tunnel manager (skips on the target host)
-  plugins/rtk.ts         tooling plugin
-install.sh               install the bundle into ~/.config/opencode
-tunnel.sh                manual tunnel (same env overrides as the plugin)
-test-tunnel.sh           tunnel health check
-secrets/                 gitignored; holds local.key
+  opencode.json      # static unified config (one provider, agents, plugins)
+  dcp.jsonc          # dcp plugin settings
+  agents/            # precise.md, bigpickle.md, orchestrator.md
+  plugins/           # host-setup.ts, llm-tunnel.ts, rtk.ts (auto-loaded)
+install.sh           # install into ~/.config/opencode (+ backup, key fetch)
+tunnel.sh            # manual SSH tunnel helper
+test-tunnel.sh       # tunnel round-trip test
+secrets/local.key    # bearer key (gitignored)
 ```
-
-## Install
-
-```sh
-./install.sh
-```
-
-Backs up the existing `~/.config/opencode` to `/tmp/opencode/backup-<stamp>`,
-then copies config, agents and plugins. It never touches `local.key`. Restart
-the service afterwards (`opencode service restart`) or start a fresh session.
-
-## Agents
-
-- **precise** (default) — the coding agent (Qwen4 IQ3_XXS, 64K). GPU box:
-  `local/qwen4-precise`; remote clients: the same agent on
-  `remote/qwen4-precise` over the tunnel.
-- **bigpickle / orchestrator** — OpenCode cloud models; need OpenCode auth.
-
-Note: the GPU box's llama.cpp router keeps **one** model loaded
-(`--models-max 1`); loading another evicts the current one. `qwen4-precise`
-is the resident model for interactive sessions.
-
-Caveat: an explicit `-m provider/model` resolves from the raw config even if
-a provider was stripped at runtime; rely on the default agent/model (or the
-picker) on remote clients.

@@ -6,14 +6,16 @@
 // the stale session and reconnects with capped exponential backoff.
 //
 // Defaults match remote/README.md:
-//   local  127.0.0.1:18080  ->  remote 127.0.0.1:8080  via deserts.mwaaa.fr
+//   local  127.0.0.1:8080  ->  remote 127.0.0.1:8080  via deserts.mwaaa.fr
+//   (the local port matches opencode.json's provider port — the static config
+//   only ever talks to 127.0.0.1:8080, direct on deserts, tunneled elsewhere)
 //
 // Optional config: ~/.config/opencode/llm-tunnel.json
 //   {
 //     "enabled": true,
 //     "host": "deserts.mwaaa.fr",
 //     "user": "mwa",
-//     "localPort": 18080,
+//     "localPort": 8080,
 //     "remoteHost": "127.0.0.1",
 //     "remotePort": 8080,
 //     "intervalMs": 10000,
@@ -60,7 +62,8 @@ type TunnelConfig = {
 const DEFAULTS: TunnelConfig = {
   enabled: true,
   host: "deserts.mwaaa.fr",
-  localPort: 18080,
+  // Must match the provider port in opencode.json (8080).
+  localPort: 8080,
   remoteHost: "127.0.0.1",
   remotePort: 8080,
   intervalMs: 10_000,

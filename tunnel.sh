@@ -5,7 +5,7 @@
 # port to it over SSH, so the API stays private and the bearer key never
 # crosses the network in clear text.
 #
-#   ./tunnel.sh                 # forward 127.0.0.1:18080 -> server 127.0.0.1:8080
+#   ./tunnel.sh                 # forward 127.0.0.1:8080 -> server 127.0.0.1:8080
 #   ./tunnel.sh check           # is the tunnel answering? (401 = up, needs key)
 #   LLM_TUNNEL_HOST=my.host ./tunnel.sh
 #   LLM_TUNNEL_HOST=mwaserv ./tunnel.sh   # any ~/.ssh/config alias works too
@@ -14,7 +14,7 @@
 #   LLM_TUNNEL_HOST        ssh destination or ~/.ssh/config alias
 #                          (default deserts.mwaaa.fr)
 #   LLM_TUNNEL_USER        ssh user             (default: your ssh config)
-#   LLM_TUNNEL_LOCAL_PORT  local listen port    (default 18080)
+#   LLM_TUNNEL_LOCAL_PORT  local listen port    (default 8080, matches opencode.json)
 #   LLM_TUNNEL_REMOTE_HOST remote target host   (default 127.0.0.1)
 #   LLM_TUNNEL_REMOTE_PORT remote target port   (default 8080)
 #   LLM_TUNNEL_REQUIRED_AGENT_KEY_FINGERPRINT
@@ -23,7 +23,7 @@ set -eu
 
 HOST=${LLM_TUNNEL_HOST:-deserts.mwaaa.fr}
 USER=${LLM_TUNNEL_USER:-}
-LOCAL_PORT=${LLM_TUNNEL_LOCAL_PORT:-18080}
+LOCAL_PORT=${LLM_TUNNEL_LOCAL_PORT:-8080}
 REMOTE_HOST=${LLM_TUNNEL_REMOTE_HOST:-127.0.0.1}
 REMOTE_PORT=${LLM_TUNNEL_REMOTE_PORT:-8080}
 REQUIRED_AGENT_KEY_FINGERPRINT=${LLM_TUNNEL_REQUIRED_AGENT_KEY_FINGERPRINT:-SHA256:9aUpCfcpbQap4JnigGEgw6WjwmY8c5CUKoRRdlz4CAg}
