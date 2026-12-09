@@ -19,9 +19,10 @@ The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`
 
 `client/opencode/opencode.json` is static and hostname-independent: one
 provider (`local`, models `qwen4-fast` REAP50 32K and `qwen4-precise`
-IQ3_XXS 59K — the llama.cpp slot is 59000 tokens), agents `precise`
-(default), `bigpickle`, `orchestrator`, the local workers `qwen` and
-`qwen-fast`, and the read-only `verifier`.
+IQ3_XXS 64K — the llama.cpp slot is 65536 tokens and `parallel = 2`),
+agents `precise` (default), `bigpickle`, `orchestrator`, the local workers
+`qwen` and `qwen-fast`, and the read-only `verifier`. `qwen4-fast` is
+lazy-loaded, so switching between the two costs one model reload.
 
 The **llm-tunnel** plugin (auto-loaded from `~/.config/opencode/plugins/`)
 compares `os.hostname()` (case-insensitive) with `deserts.mwaaa.fr` and keeps

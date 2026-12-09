@@ -15,17 +15,16 @@ OpenCode appends tool guidance at runtime; trust it.
   the work is independent. Do not start with read, grep, glob, or
   shell when a worker can do it for you.
 - Local work runs on the on-box llama.cpp server via `local` models:
-  - `qwen` subagent: Qwen4-35B-A3B IQ3_XXS, 59K window, slower and
+  - `qwen` subagent: Qwen4-35B-A3B IQ3_XXS, 64K window, slower and
     more precise. This is the default worker.
   - `qwen-fast` subagent: Qwen4-35B-A3B REAP50, 32K window, faster
     and less precise. Mechanical, well-scoped work only.
-- The server holds one model at a time and runs one request at a
-  time, and the single slot has no cross-request prompt cache when
-  requests interleave. Dispatch local children **sequentially, one
-  `subagent` call per message**: a child that follows another on the
-  same model starts with a warm prefix and costs a fraction of the
-  input tokens. Parallel local children look faster but multiply
-  prefill cost. Use the same model for every child of a run.
+- The server keeps one model resident and serves up to two requests at
+  once (`parallel = 2`): two independent children sent in one message
+  roughly double the aggregate throughput. Two children that share a
+  large prefix are still cheaper back to back, because the second one
+  starts from a warm cache. Never run more than two local children at
+  a time, and keep them on the same model to avoid a reload.
 - Prefer 3-4 well-sized children over many small ones.
 - `bigpickle` is for architecture-heavy or ambiguous sub-problems, or
   after a local attempt failed twice. Never send private files.
@@ -67,7 +66,7 @@ output with a script is worth more than one that writes more prose.
 
 ## Budget and privacy
 
-- Local windows are 32K (`qwen-fast`) and 59K (`qwen`). Prefer `rg`
+- Local windows are 32K (`qwen-fast`) and 64K (`qwen`). Prefer `rg`
   over dumping files; never ask a child to paste a whole file back.
 - Keep private material local. Never pass private files to
   `bigpickle`.

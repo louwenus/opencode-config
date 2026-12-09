@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/Opencode-DCP/opencode-dynamic-context-pruning/master/dcp.schema.json",
 
   // Thresholds are percentages of each session model's context window
-  // (resolved per-model at runtime): 55%/30% ~= 35K/19K on the 64K precise
+  // (resolved per-model at runtime): 55%/30% ~= 36K/20K on the 64K precise
   // agent, 18K/10K on the 32K fast agent. Keeps DCP below OpenCode's native
   // compaction (~90% with buffer 10%) without firing at 37% of the window.
   "enabled": true,
