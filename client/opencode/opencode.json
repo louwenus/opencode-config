@@ -60,8 +60,13 @@
     },
     "orchestrator": {
       "mode": "primary",
-      "model": "opencode/big-pickle",
-      "description": "Planning orchestrator on Big Pickle. Plans and routes multi-step work; local execution is delegated to the qwen and qwen-fast workers."
+      "model": "opencode/mimo-v2.6-flash-free",
+      "description": "Planning orchestrator (cheap Go model). Plans and routes multi-step work; local execution is delegated to qwen/qwen-fast, hard coding/review to deepseek."
+    },
+    "deepseek": {
+      "mode": "subagent",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "description": "Hard coding and adversarial review subagent (DeepSeek V4.1 Flash 1017). Use for difficult code fixes, bug hunting, and adversarial PR checks. The workspace is shared."
     }
   },
   "plugins": [
