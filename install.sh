@@ -1047,10 +1047,10 @@ create_swapfile() {
         if have btrfs; then
             # A compression property (explicit or inherited) makes chattr +C
             # fail with EOPNOTSUPP; clear it on the empty file first.
-            if ! run_root "disable compression on /swapfile" \
-                btrfs property set /swapfile compression none 2>/dev/null; then
-                if ! run_root "clear compression property on /swapfile" \
-                    btrfs property set /swapfile compression "" 2>/dev/null; then
+            if ! run_root "clear compression property on /swapfile" \
+                btrfs property set /swapfile compression "" 2>/dev/null; then
+                if ! run_root "disable compression on /swapfile" \
+                    btrfs property set /swapfile compression none 2>/dev/null; then
                     run_root "remove failed /swapfile" rm -f /swapfile 2>/dev/null || true
                     warn "could not clear btrfs compression property on /swapfile (install btrfs-progs)"
                     return 1

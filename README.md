@@ -239,7 +239,7 @@ RAM-backed with disk spill, and asks separately whether to set up:
   `fallocate`/`dd`, runs `mkswap`/`swapon --priority 10`, and adds
   `/swapfile none swap defaults,pri=10 0 0` to `/etc/fstab`. On **btrfs** root
   it first creates an empty file, clears any btrfs compression property
-  (`btrfs property set /swapfile compression none`, then `""` as fallback) and
+  (`btrfs property set /swapfile compression ""`, then `none` as fallback) and
   `chattr -c`, applies `chattr +C` (NOCOW) before allocating, then
   allocates/formats/enables — btrfs refuses swapfiles with COW/compression
   extents and `chattr +C` fails if compression is still enabled. An existing
