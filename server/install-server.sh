@@ -278,9 +278,9 @@ fi
 # --- llm OpenCode instructions ------------------------------------------
 log "why: tell the llm agent how to use the sudo shim and who launched it"
 LLM_CFG="$LLM_HOME/.config/opencode"
-if [ -d "$LLM_CFG" ]; then
+if run_root "check whether $LLM_CFG exists" test -d "$LLM_CFG"; then
     install_file "$FILES/usr/local/lib/opencode/launcher.md" "$LLM_CFG/launcher.md" 0644 llm llm
-    if [ -f "$LLM_CFG/opencode.json" ]; then
+    if run_root "check whether $LLM_CFG/opencode.json exists" test -f "$LLM_CFG/opencode.json"; then
         backup_if_exists "$LLM_CFG/opencode.json"
         if have python3; then
             if ! run_root "add launcher.md to the llm OpenCode instructions" \

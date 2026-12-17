@@ -42,6 +42,14 @@ if [ -z "$SOURCE" ] || [ ! -d "$SOURCE" ]; then
     exit 2
 fi
 
+STAGE=""
+cleanup_stage() {
+    if [ -n "${STAGE:-}" ]; then
+        rm -rf "$STAGE"
+    fi
+}
+trap cleanup_stage EXIT
+
 if [ "$(id -un)" = "$LLM_USER" ]; then
     as_llm() { "$@"; }
 else
@@ -59,6 +67,20 @@ if [ -z "$LLM_HOME" ] || [ ! -d "$LLM_HOME" ]; then
 fi
 DEST="$LLM_HOME/.config/opencode"
 LAUNCHER="$HERE/files/usr/local/lib/opencode/launcher.md"
+
+# Stage the source under a world-traversable temp directory: the llm account
+# often cannot read the caller's home (e.g. /home/mwa is 0700), and `sudo -u
+# llm` reads from here.
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/opencode-llm-src-$STAMP.XXXXXX")"
+chmod 0755 "$STAGE"
+cp -a "$SOURCE/." "$STAGE/"
+if [ -f "$LAUNCHER" ]; then
+    cp "$LAUNCHER" "$STAGE/launcher.md"
+    LAUNCHER="$STAGE/launcher.md"
+fi
+rm -f "$STAGE/local.key" "$STAGE"/*.key 2>/dev/null || true
+chmod -R a+rX "$STAGE"
+SOURCE="$STAGE"
 
 log "installing OpenCode config into $DEST"
 if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
@@ -97,7 +119,7 @@ for candidate in "$LAUNCHER" "$LLM_HOME/.config/opencode/launcher.md"; do
     fi
 done
 
-if [ ! -f "$DEST/local.key" ]; then
+if ! as_llm test -f "$DEST/local.key"; then
     warn "$DEST/local.key is missing; model requests will fail with 401 until it is added"
 fi
 
@@ -106,7 +128,7 @@ as_llm chmod 644 "$DEST/opencode.json" "$DEST/dcp.jsonc"
 for f in "$DEST"/agents/*.md "$DEST"/plugins/*.ts; do
     [ -e "$f" ] && as_llm chmod 644 "$f"
 done
-if [ -f "$DEST/launcher.md" ]; then
+if as_llm test -f "$DEST/launcher.md"; then
     as_llm chmod 644 "$DEST/launcher.md"
     if command -v python3 >/dev/null 2>&1; then
         if as_llm python3 - "$DEST/opencode.json" "$DEST/launcher.md" <<'PY'

@@ -53,6 +53,25 @@ bearer key exists (see below). It deliberately does NOT rewrite providers,
 agents or models at runtime: OpenCode v2.4.x runs plugin transforms before
 config-defined entities register, so such edits cannot take effect.
 
+The **config-update** plugin keeps the installed config fresh without
+rerunning `install.sh`: on startup it finds the repo checkout
+(`$OPENCODE_CONFIG_REPO`, `~/.config/opencode/repo.path`, `~/remote`,
+`/home/llm/remote`, or a parent of cwd), copies any `client/opencode` file
+whose repo mtime is newer than the installed file (new files are always
+copied), and preserves `local.key`, `service.json`, `launcher.md`,
+`local-broker.conf`, `repo.path` and `opencode.json` `instructions`. A stale
+checkout never overwrites a newer installed file. It also runs a throttled
+`git fetch` asynchronously and logs / desktop-notifies when the current branch
+is behind its upstream (the repo is not auto-pulled). Configure via
+`~/.config/opencode/config-update.json`
+(`enabled`, `autoApply`, `autoFetch`, `fetchIntervalHours`, `notify`, `repo`)
+or env overrides `OPENCODE_CONFIG_UPDATE_DISABLED=1`,
+`OPENCODE_CONFIG_AUTO_UPDATE=0`, `OPENCODE_CONFIG_AUTO_FETCH=0`,
+`OPENCODE_CONFIG_REPO=...`. `install.sh` also installs git `post-merge` /
+`post-rewrite` hooks that run `server/sync-local-config.sh` after a local
+`git pull`/rebase, updating the current user config, the local `llm` config
+when accessible, and a `~llm/remote` snapshot readable by `llm`.
+
 Everything is best-effort: failures are logged and OpenCode continues (a
 missing key only causes 401s, never a crash).
 
@@ -175,7 +194,8 @@ cd ~/remote && ./install.sh
 opencode service restart    # or restart the TUI
 ```
 
-`install.sh` backs up the existing `~/.config/opencode` to
+`install.sh` writes its full output to `./log` in the repo checkout (and to
+the terminal), backs up the existing `~/.config/opencode` to
 `/tmp/opencode/backup-<timestamp>`, installs config/agents/plugins, removes
 stale agent files not in the bundle, fetches the bearer key if missing,
 installs/starts the local approval broker, adds the `LocalCommand` to the
@@ -206,6 +226,13 @@ Optional flags:
 ./install.sh --configure-tmp    # RAM-backed /tmp with disk spill (zram/swap)
 ./install.sh --server HOST      # GPU box (default deserts.mwaaa.fr)
 ```
+
+When `/tmp` is not tmpfs, the interactive installer proposes making it
+RAM-backed with disk spill. If no zram/swap exists, it now also offers to
+create and enable a swapfile (`/swapfile`, default 4 GiB, overridable with
+`OPENCODE_SWAPFILE_SIZE=4G`), adds it to `/etc/fstab`, and only then enables
+the tmp-ram boot service (next boot; `/var/tmp/tmp-shadow` holds the disk
+shadow).
 
 On a client machine the local setup mirrors the on-server setup by default:
 `install.sh` creates/updates the local `llm` user and group, installs its
@@ -254,13 +281,14 @@ client/opencode/
   dcp.jsonc          # dcp plugin settings
   agents/            # precise, orchestrator, qwen, qwen-fast, verifier
                      # (bigpickle is defined in opencode.json)
-  plugins/           # host-setup.ts, llm-tunnel.ts, rtk.ts (auto-loaded)
-install.sh           # client/local-llm installer (+ backup, key fetch)
+  plugins/           # host-setup.ts, llm-tunnel.ts, config-update.ts, notify.ts, rtk.ts
+install.sh           # client/local-llm installer (+ backup, key fetch, ./log)
 server/
   rust/              # Rust launcher, broker, run helper, sudo shim
   files/             # askpass, launcher.md, /run + tmp-ram boot files
   install-server.sh  # one-time setup (builds as you, sudo for root steps)
   install-llm-config.sh # install/sync config into the llm account on a host
+  sync-local-config.sh  # post-pull config sync (+ llm repo snapshot) used by git hooks
   README.md          # server setup details
 tunnel.sh            # manual SSH tunnel helper
 test-tunnel.sh       # tunnel round-trip test

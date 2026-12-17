@@ -98,6 +98,11 @@ else
     fi
 fi
 
+LOG_FILE="${OPENCODE_INSTALL_LOG:-$SCRIPT_DIR/log}"
+if ( : >>"$LOG_FILE" ) 2>/dev/null; then
+    exec > >(tee "$LOG_FILE") 2>&1
+fi
+
 LLM_TMPDIR=""
 cleanup_llm_tmpdir() {
     if [ -n "${LLM_TMPDIR:-}" ]; then
@@ -208,6 +213,7 @@ fi"
         --exclude='./secrets' \
         --exclude='./server/rust/target' \
         --exclude='./client/opencode/local.key' \
+        --exclude='./log' \
         -cf - . |
         ssh_srv "tar -C $repo_q -xf -"; then
         log "synced local repo working tree to $SERVER:$remote_repo"
@@ -522,6 +528,33 @@ stop_local_broker() {
     sleep 0.2
 }
 
+install_local_git_hooks() {
+    local repo="$SCRIPT_DIR"
+    [ -d "$repo/.git" ] || return 0
+    local hooks_dir="$repo/.git/hooks"
+    if ! mkdir -p "$hooks_dir" 2>/dev/null; then
+        warn "cannot create $hooks_dir; automatic post-pull config sync hook not installed"
+        return 0
+    fi
+    local hook path
+    for hook in post-merge post-rewrite; do
+        path="$hooks_dir/$hook"
+        if [ -e "$path" ] && ! grep -q 'opencode-config auto-sync hook' "$path" 2>/dev/null; then
+            warn "keeping existing git hook $path (not replacing it with the config auto-sync hook)"
+            continue
+        fi
+        cat >"$path" <<'EOF'
+#!/bin/sh
+# opencode-config auto-sync hook
+repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+[ -x "$repo/server/sync-local-config.sh" ] || exit 0
+exec "$repo/server/sync-local-config.sh"
+EOF
+        chmod 755 "$path"
+    done
+    log "installed git hook(s) post-merge/post-rewrite for automatic config sync after pull"
+}
+
 # --- 1. local OpenCode config -------------------------------------------
 log "installing OpenCode config into $DEST (backup: $BACKUP)"
 if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
@@ -547,6 +580,8 @@ done
 for f in "$SRC"/plugins/*.ts; do
     cp "$f" "$DEST/plugins/$(basename "$f")"
 done
+printf '%s\n' "$SCRIPT_DIR" >"$DEST/repo.path"
+chmod 644 "$DEST/repo.path"
 
 # --- 2. bearer key -------------------------------------------------------
 KEY="$DEST/local.key"
@@ -763,7 +798,7 @@ setup_local_llm() {
     fi
     run_root "prepare llm SSH directory" install -d -m 0700 -o llm -g llm "$lhome/.ssh"
     # The llm home is not readable by the caller, so check as root.
-    if ! run_root test -f "$keyfile"; then
+    if ! run_root "check whether $keyfile exists for llm" test -f "$keyfile"; then
         run_root "generate an SSH key for llm" \
             runuser -u llm -- env HOME="$lhome" ssh-keygen -t "$keytype" -N '' -C "llm@$(hostname -s)" -f "$keyfile"
     fi
@@ -876,26 +911,91 @@ case "$LOCAL_LLM" in
     no) log "local llm user left alone" ;;
 esac
 
+install_local_git_hooks
+if [ "$ON_SERVER" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ -x "$SCRIPT_DIR/server/sync-local-config.sh" ]; then
+    bash "$SCRIPT_DIR/server/sync-local-config.sh" --quiet || warn "initial local config sync failed; continuing"
+fi
+
 # --- 8. optional RAM-backed /tmp ----------------------------------------
+has_swap_or_zram() {
+    if [ -n "$(swapon --show --noheadings 2>/dev/null)" ]; then
+        return 0
+    fi
+    local z
+    for z in /sys/block/zram*/disksize; do
+        [ -e "$z" ] || continue
+        [ "$(cat "$z" 2>/dev/null || echo 0)" -gt 0 ] && return 0
+    done
+    return 1
+}
+
+create_swapfile() {
+    local size="${OPENCODE_SWAPFILE_SIZE:-4G}"
+    local mb=4096
+    if [[ "$size" =~ ^([0-9]+)G$ ]]; then
+        mb=$((BASH_REMATCH[1] * 1024))
+    elif [[ "$size" =~ ^([0-9]+)M$ ]]; then
+        mb=${BASH_REMATCH[1]}
+    else
+        warn "invalid OPENCODE_SWAPFILE_SIZE='$size' (use e.g. 4G or 2048M)"
+        return 1
+    fi
+    if [ -e /swapfile ]; then
+        warn "/swapfile already exists but is not an active swap device; refusing to overwrite it"
+        return 1
+    fi
+    log "creating a ${size} swapfile at /swapfile for tmpfs spill"
+    if ! run_root "allocate ${size} swapfile" fallocate -l "$size" /swapfile 2>/dev/null; then
+        if ! run_root "allocate ${size} swapfile with dd" dd if=/dev/zero of=/swapfile bs=1M count="$mb" status=none; then
+            warn "could not allocate /swapfile"
+            return 1
+        fi
+    fi
+    if ! run_root "set swapfile permissions" chmod 600 /swapfile ||
+        ! run_root "format swapfile" mkswap /swapfile ||
+        ! run_root "enable swapfile" swapon /swapfile; then
+        warn "could not activate /swapfile"
+        return 1
+    fi
+    run_root "persist /swapfile in /etc/fstab" sh -c \
+        'grep -qE "^/swapfile[[:space:]]" /etc/fstab || printf "/swapfile none swap defaults 0 0\n" >> /etc/fstab'
+    log "created and enabled /swapfile (${size}); it is also listed in /etc/fstab"
+    return 0
+}
+
+propose_swapfile() {
+    if has_swap_or_zram; then
+        return 0
+    fi
+    local size="${OPENCODE_SWAPFILE_SIZE:-4G}"
+    warn "no zram/swap is configured; tmpfs /tmp cannot spill under pressure"
+    if [ ! -t 0 ]; then
+        warn "create a swapfile or zram, then rerun ./install.sh --configure-tmp"
+        return 1
+    fi
+    if ! ask_yes "Create a ${size} swapfile at /swapfile and enable it now?"; then
+        return 1
+    fi
+    create_swapfile
+}
+
 configure_tmp_ram() {
     local fstype init_repo
     fstype="$(findmnt -n -o FSTYPE /tmp 2>/dev/null || true)"
     if [ "$fstype" = "tmpfs" ]; then
         log "/tmp is already RAM-backed (tmpfs)"
-        if [ -z "$(swapon --show --noheadings 2>/dev/null)" ]; then
-            warn "no zram/swap is configured; tmpfs /tmp cannot spill under pressure"
+        if ! has_swap_or_zram; then
+            if [ -t 0 ] && ask_yes "No zram/swap is configured. Create a swapfile at /swapfile for tmpfs spill?"; then
+                create_swapfile || warn "swapfile setup failed; /tmp stays tmpfs without a spill target"
+            else
+                warn "no zram/swap is configured; tmpfs /tmp cannot spill under pressure"
+            fi
         fi
         return 0
     fi
-    if [ -z "$(swapon --show --noheadings 2>/dev/null)" ]; then
-        local z
-        z=0
-        for f in /sys/block/zram*/disksize; do
-            [ -e "$f" ] || continue
-            [ "$(cat "$f" 2>/dev/null || echo 0)" -gt 0 ] && z=1
-        done
-        if [ "$z" -eq 0 ]; then
-            warn "no zram/swap configured; refusing to make /tmp tmpfs (it could not spill)"
+    if ! has_swap_or_zram; then
+        if ! propose_swapfile; then
+            warn "refusing to make /tmp tmpfs without a spill target (zram/swap)"
             return 0
         fi
     fi
@@ -942,6 +1042,7 @@ if [ "$SERVER_CONFIG" = yes ] && [ "$SERVER_LLM_GROUP" -eq 1 ]; then
     log "on-server llm config: installed for llm on $SERVER"
 fi
 log "restart OpenCode if needed: opencode service restart"
+log "full install log: $LOG_FILE"
 if [ "$SERVER_OK" -eq 0 ]; then
     log "next: have an admin run server/install-server.sh on $SERVER (once)"
 fi
