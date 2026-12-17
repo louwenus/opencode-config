@@ -1014,8 +1014,20 @@ create_swapfile() {
         mb=${size%M}
     fi
     if [ -e /swapfile ]; then
-        warn "/swapfile already exists but is not an active swap device; refusing to overwrite it"
-        return 1
+        if [ ! -f /swapfile ] || [ -L /swapfile ]; then
+            warn "/swapfile exists but is not a regular file; refusing to touch it"
+            return 1
+        fi
+        if has_swapfile_active; then
+            log "/swapfile is already active swap"
+            return 0
+        fi
+        if [ -t 0 ] && ask_yes_default "Existing inactive /swapfile found. Remove and recreate it?"; then
+            run_root "remove inactive old /swapfile" rm -f /swapfile
+        else
+            warn "/swapfile already exists but is not active; refusing to overwrite it"
+            return 1
+        fi
     fi
     local avail_kb needed_kb
     avail_kb="$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4}')"
@@ -1023,6 +1035,20 @@ create_swapfile() {
     if [ -n "${avail_kb:-}" ] && [ "$avail_kb" -lt $((needed_kb + 524288)) ]; then
         warn "not enough free space on / for a ${size} swapfile (keep at least 512 MiB headroom)"
         return 1
+    fi
+    local fstype
+    fstype="$(findmnt -n -o FSTYPE -T / 2>/dev/null || true)"
+    if [ "$fstype" = "btrfs" ]; then
+        log "btrfs detected: creating /swapfile with NOCOW (chattr +C) before allocating"
+        if ! run_root "create empty swapfile" touch /swapfile; then
+            warn "could not create /swapfile"
+            return 1
+        fi
+        if ! run_root "disable COW on /swapfile (required for btrfs swapfiles)" chattr +C /swapfile; then
+            run_root "remove failed /swapfile" rm -f /swapfile 2>/dev/null || true
+            warn "chattr +C failed on /swapfile; btrfs swapfiles require NOCOW (install e2fsprogs/chattr)"
+            return 1
+        fi
     fi
     log "creating a ${size} swapfile at /swapfile for tmpfs spill"
     if ! run_root "allocate ${size} swapfile" fallocate -l "$size" /swapfile 2>/dev/null; then
@@ -1033,9 +1059,18 @@ create_swapfile() {
         fi
     fi
     if ! run_root "set swapfile permissions" chmod 600 /swapfile ||
-        ! run_root "format swapfile" mkswap /swapfile ||
-        ! run_root "enable swapfile" swapon --priority 10 /swapfile; then
-        warn "could not activate /swapfile"
+        ! run_root "format swapfile" mkswap /swapfile; then
+        run_root "remove failed /swapfile" rm -f /swapfile 2>/dev/null || true
+        warn "could not format /swapfile"
+        return 1
+    fi
+    if ! run_root "enable swapfile" swapon --priority 10 /swapfile; then
+        run_root "remove failed /swapfile" rm -f /swapfile 2>/dev/null || true
+        if [ "$fstype" = "btrfs" ]; then
+            warn "swapon failed on btrfs /swapfile (requires NOCOW, no compression, and a single-device btrfs profile for the swapfile)"
+        else
+            warn "could not enable /swapfile"
+        fi
         return 1
     fi
     run_root "persist /swapfile in /etc/fstab" sh -c \
