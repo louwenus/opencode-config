@@ -264,13 +264,16 @@ fn spawn_command(
     command.spawn()
 }
 
-fn run_dialog(argv: &[String]) -> Option<Output> {
+fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
+    if let Some(title) = title {
+        popup_sway_window(title);
+    }
     let stdout = child.stdout.take()?;
     let stderr = child.stderr.take()?;
     let out_thread = thread::spawn(move || {
@@ -329,21 +332,26 @@ fn prompt_gui(
     }
     text.push_str(&format!("\n\nlauncher: {}", session.info.user));
 
+    let title = "OpenCode sudo request";
+    let wrapped = wrap_text_lines(&text, 100);
     let argv: Vec<String> = if name == "zenity" {
         vec![
             "zenity".into(),
             "--list".into(),
             "--title".into(),
-            "OpenCode sudo request".into(),
+            title.into(),
             "--text".into(),
-            html_escape(&text),
+            html_escape(&wrapped),
             "--radiolist".into(),
             "--column".into(),
-            String::new(),
+            "Select".into(),
             "--column".into(),
             "Action".into(),
             "--print-column=2".into(),
-            "--hide-column=2".into(),
+            "--hide-header".into(),
+            "--width=760".into(),
+            "--height=420".into(),
+            "--modal".into(),
             "FALSE".into(),
             "Approve once".into(),
             "TRUE".into(),
@@ -355,7 +363,7 @@ fn prompt_gui(
         vec![
             "kdialog".into(),
             "--title".into(),
-            "OpenCode sudo request".into(),
+            title.into(),
             "--menu".into(),
             text,
             "approve".into(),
@@ -369,13 +377,16 @@ fn prompt_gui(
         vec![
             "yad".into(),
             "--list".into(),
-            "--title=OpenCode sudo request".into(),
-            format!("--text={text}"),
+            format!("--title={title}"),
+            format!("--text={wrapped}"),
             "--radiolist".into(),
-            "--column=".into(),
+            "--column=Select".into(),
             "--column=Action".into(),
             "--print-column=2".into(),
-            "--hide-column=2".into(),
+            "--hide-header".into(),
+            "--width=760".into(),
+            "--height=420".into(),
+            "--modal".into(),
             "FALSE".into(),
             "Approve once".into(),
             "TRUE".into(),
@@ -384,7 +395,7 @@ fn prompt_gui(
             "Accept for 10 min".into(),
         ]
     };
-    let output = run_dialog(&argv)?;
+    let output = run_dialog(&argv, Some(title))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).to_lowercase();
         if error.contains("cannot open display")
@@ -398,9 +409,11 @@ fn prompt_gui(
         return Some("deny".to_string());
     }
     let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if answer == "Approve once" || answer == "approve" {
+    session.log(&format!("GUI prompt answer={answer:?}"));
+    let normalized = answer.to_lowercase();
+    if normalized == "approve once" || normalized == "approve" || normalized == "ok" {
         Some("approve".to_string())
-    } else if answer == "Accept for 10 min" || answer == "accept10" {
+    } else if normalized == "accept for 10 min" || normalized == "accept10" {
         Some("accept10".to_string())
     } else {
         Some("deny".to_string())

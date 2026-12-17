@@ -7,7 +7,9 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const LIB: &str = "/usr/local/lib/opencode";
 pub const RUN: &str = "/run/opencode";
@@ -74,6 +76,81 @@ pub fn hostname() -> String {
     } else {
         "unknown".to_string()
     }
+}
+
+
+/// Hard-wrap long text lines so dialogs don't become absurdly wide (which also
+/// pushes OK/Cancel buttons far away from the list content).
+pub fn wrap_text_lines(input: &str, width: usize) -> String {
+    let width = width.max(20);
+    let mut out = String::new();
+    for (line_no, line) in input.split('\n').enumerate() {
+        if line_no > 0 {
+            out.push('\n');
+        }
+        let mut col = 0usize;
+        for ch in line.chars() {
+            if col >= width {
+                out.push('\n');
+                col = 0;
+            }
+            out.push(ch);
+            col += 1;
+        }
+    }
+    out
+}
+
+/// On sway/Wayland, background dialogs can open unfocused or on another
+/// workspace. Best-effort: wait briefly for the dialog window by title, float
+/// it, move it to the current workspace, and focus it.
+pub fn popup_sway_window(title: &str) {
+    let title = title.to_string();
+    thread::spawn(move || {
+        let mut sock = env::var("SWAYSOCK").ok().filter(|s| !s.is_empty());
+        if sock.is_none() {
+            let uid = unsafe { libc::getuid() };
+            let runtime = env::var("XDG_RUNTIME_DIR")
+                .unwrap_or_else(|_| format!("/run/user/{uid}"));
+            if let Ok(entries) = fs::read_dir(&runtime) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("sway-ipc.") && name.ends_with(".sock") {
+                        sock = Some(entry.path().to_string_lossy().into_owned());
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(sock) = sock else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let needle = format!("\"{}\"", title.replace('"', "\\\""));
+        while Instant::now() < deadline {
+            let tree = Command::new("swaymsg")
+                .args(["-s", &sock, "-t", "get_tree"])
+                .output();
+            if let Ok(out) = tree {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if text.contains(&needle) {
+                    let esc = title.replace('\\', "\\\\").replace('"', "\\\"");
+                    let crit = format!("[title=\"{esc}\"]");
+                    for cmd in [
+                        format!("{crit} floating enable"),
+                        format!("{crit} move container to workspace current"),
+                        format!("{crit} focus"),
+                    ] {
+                        let _ = Command::new("swaymsg")
+                            .args(["-s", &sock, "-q", &cmd])
+                            .status();
+                    }
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
 }
 
 /// Request sent from a distant/session broker (or the askpass helper) to the

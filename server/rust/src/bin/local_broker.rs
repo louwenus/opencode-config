@@ -68,13 +68,16 @@ fn default_socket() -> PathBuf {
     default_state_dir().join("local-broker.sock")
 }
 
-fn run_dialog(argv: &[String]) -> Option<Output> {
+fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
+    if let Some(title) = title {
+        popup_sway_window(title);
+    }
     let stdout = child.stdout.take()?;
     let stderr = child.stderr.take()?;
     let out_thread = thread::spawn(move || {
@@ -147,22 +150,26 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
         return Some("unavailable".to_string());
     };
     let name = tool.file_name()?.to_string_lossy().to_string();
-    let text = prompt_text(request);
+    let title = "OpenCode sudo request (local)";
+    let text = wrap_text_lines(&prompt_text(request), 100);
     let argv: Vec<String> = if name == "zenity" {
         vec![
             "zenity".into(),
             "--list".into(),
             "--title".into(),
-            "OpenCode sudo request (local)".into(),
+            title.into(),
             "--text".into(),
             html_escape(&text),
             "--radiolist".into(),
             "--column".into(),
-            String::new(),
+            "Select".into(),
             "--column".into(),
             "Action".into(),
             "--print-column=2".into(),
-            "--hide-column=2".into(),
+            "--hide-header".into(),
+            "--width=760".into(),
+            "--height=420".into(),
+            "--modal".into(),
             "FALSE".into(),
             "Approve once".into(),
             "TRUE".into(),
@@ -174,7 +181,7 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
         vec![
             "kdialog".into(),
             "--title".into(),
-            "OpenCode sudo request (local)".into(),
+            title.into(),
             "--menu".into(),
             text,
             "approve".into(),
@@ -188,13 +195,16 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
         vec![
             "yad".into(),
             "--list".into(),
-            "--title=OpenCode sudo request (local)".into(),
+            format!("--title={title}"),
             format!("--text={text}"),
             "--radiolist".into(),
-            "--column=".into(),
+            "--column=Select".into(),
             "--column=Action".into(),
             "--print-column=2".into(),
-            "--hide-column=2".into(),
+            "--hide-header".into(),
+            "--width=760".into(),
+            "--height=420".into(),
+            "--modal".into(),
             "FALSE".into(),
             "Approve once".into(),
             "TRUE".into(),
@@ -203,7 +213,7 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
             "Accept for 10 min".into(),
         ]
     };
-    let output = match run_dialog(&argv) {
+    let output = match run_dialog(&argv, Some(title)) {
         Some(output) => output,
         None => {
             broker.log("local GUI prompt timed out or could not start");
@@ -229,9 +239,11 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
         return Some("deny".to_string());
     }
     let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if answer == "Approve once" || answer == "approve" {
+    broker.log(&format!("GUI prompt answer={answer:?}"));
+    let normalized = answer.to_lowercase();
+    if normalized == "approve once" || normalized == "approve" || normalized == "ok" {
         Some("approve".to_string())
-    } else if answer == "Accept for 10 min" || answer == "accept10" {
+    } else if normalized == "accept for 10 min" || normalized == "accept10" {
         Some("accept10".to_string())
     } else {
         Some("deny".to_string())
@@ -283,20 +295,22 @@ fn prompt_password_gui(
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "Password:".to_string());
+    let title = "sudo authentication (local)";
     let argv: Vec<String> = if name == "zenity" {
         vec![
             "zenity".into(),
             "--password".into(),
             "--title".into(),
-            "sudo authentication (local)".into(),
+            title.into(),
             "--text".into(),
             prompt,
+            "--modal".into(),
         ]
     } else if name == "kdialog" {
         vec![
             "kdialog".into(),
             "--title".into(),
-            "sudo authentication (local)".into(),
+            title.into(),
             "--password".into(),
             prompt,
         ]
@@ -305,11 +319,12 @@ fn prompt_password_gui(
             "yad".into(),
             "--entry".into(),
             "--hide-text".into(),
-            "--title=sudo authentication (local)".into(),
+            format!("--title={title}"),
             format!("--text={prompt}"),
+            "--modal".into(),
         ]
     };
-    let Some(output) = run_dialog(&argv) else {
+    let Some(output) = run_dialog(&argv, Some(title)) else {
         broker.log("local password prompt timed out or could not start");
         return PasswordOutcome::Unavailable(
             "password prompt timed out or could not start".to_string(),
