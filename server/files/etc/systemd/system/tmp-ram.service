@@ -1,0 +1,15 @@
+[Unit]
+Description=RAM-backed /tmp with a disk shadow at /var/tmp/tmp-shadow
+DefaultDependencies=no
+After=local-fs.target
+Before=multi-user.target
+Requires=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/opencode/tmp-ram-start.sh
+ExecStop=/usr/local/lib/opencode/tmp-ram-stop.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -431,7 +431,7 @@ export const LlmTunnelPlugin = {
     }
 
     // llama.cpp provider forward.
-    manage("llm", cfg.localPort, cfg.remotePort, "/v1/models")
+    manage("llm", cfg.localPort, cfg.remotePort, "/health")
     // SearXNG web-search forward (the searxng plugin in opencode.json points
     // at http://127.0.0.1:8888/search; on deserts it is reached directly).
     manage("search", cfg.searchLocalPort, cfg.searchRemotePort, "/")

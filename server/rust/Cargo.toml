@@ -1,0 +1,35 @@
+[package]
+name = "opencode-llm"
+version = "0.1.0"
+edition = "2021"
+description = "OpenCode llm launcher, per-session approval broker, and sudo shim"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "opencode-launcher"
+path = "src/bin/launcher.rs"
+
+[[bin]]
+name = "opencode-broker"
+path = "src/bin/broker.rs"
+
+[[bin]]
+name = "opencode-sudo"
+path = "src/bin/sudo.rs"
+
+[[bin]]
+name = "opencode-run"
+path = "src/bin/run.rs"
+
+[[bin]]
+name = "opencode-local-broker"
+path = "src/bin/local_broker.rs"
+
+[[bin]]
+name = "opencode-askpass-client"
+path = "src/bin/askpass_client.rs"

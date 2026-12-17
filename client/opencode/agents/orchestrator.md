@@ -76,8 +76,8 @@ output with a script is worth more than one that writes more prose.
 ## Environment
 
 - Identify the host first: `hostname` or `cat /etc/hostname`.
-  Topology: `~/llm/remote/README.md`. Services and models:
-  `~/llm/RUNBOOK.md`.
+  Topology: `~/remote/README.md`. Services and models:
+  `~/RUNBOOK.md`.
 - Use plain `sudo <command>` when root is needed; the user confirms
   interactively. Never use `sudo -n`: it fails unless a NOPASSWD rule
   exists, and the failure is not a hint that root is unavailable.

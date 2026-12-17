@@ -33,8 +33,8 @@ running Qwen4-35B-A3B GSQ-RCO IQ3_XXS with a 64K window.
 ## Environment
 
 - Identify the host first: `hostname` or `cat /etc/hostname`.
-  Topology: `~/llm/remote/README.md`. Services and models:
-  `~/llm/RUNBOOK.md`.
+  Topology: `~/remote/README.md`. Services and models:
+  `~/RUNBOOK.md`.
 - Root sudo is interactive only: the user confirms locally. Use
   plain `sudo <command>`. `sudo -n` works only for rules the user
   installed explicitly; a failure is not proof that root is absent.

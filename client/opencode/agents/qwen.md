@@ -51,7 +51,7 @@ return a compact result. You do not talk to the user directly.
 ## Environment
 
 - Identify the host first: `hostname`. Services and models:
-  `~/llm/RUNBOOK.md`.
+  `~/RUNBOOK.md`.
 - Use plain `sudo <command>` only when the brief needs root; it asks
   the user to confirm. Never use `sudo -n`, and do not loop on sudo.
 - Install a tool with the distro package manager when one exists

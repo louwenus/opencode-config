@@ -65,7 +65,8 @@ llama.cpp on the GPU box requires a Bearer token. The key lives at
 1. `install.sh` fetches it when missing, in this order:
    a. already present → use it
    b. copy from this repo's `secrets/local.key`
-   c. `scp deserts.mwaaa.fr:.config/opencode/local.key`
+   c. `ssh deserts.mwaaa.fr 'sudo -u llm cat /home/llm/.config/opencode/local.key'`
+      (the user must be in group `llm` on the server)
 2. The host-setup plugin repeats the same steps at startup as a safety net.
    If it fetches the key mid-run, OpenCode's config watcher re-reads
    `opencode.json` the moment the key file appears, `{file:...}` resolves,
@@ -76,17 +77,148 @@ llama.cpp on the GPU box requires a Bearer token. The key lives at
 `secrets/` is gitignored, so fresh clones rely on the scp fallback (requires
 SSH access to deserts).
 
+## Running OpenCode as llm
+
+On a machine that hosts the `llm` service account, `/usr/local/bin/opencode`
+is a small Rust wrapper. A human in group `llm` runs `opencode`; the wrapper
+starts a per-session approval broker as that human, then runs the real OpenCode
+as `llm`. The agent can ask to run a command as the human who launched it:
+
+```sh
+sudo -u "$OPENCODE_LAUNCHER_USER" -- <command...>
+```
+
+or as root, if the launcher is in `wheel`:
+
+```sh
+sudo -- <command...>
+```
+
+The broker shows the exact command and offers Approve once / Deny / Accept for
+10 min. Sudo's own authentication (password, forwarded key, fingerprint) is
+separate and unchanged. The agent instructions are installed as
+`~llm/.config/opencode/launcher.md` and referenced from `opencode.json`.
+
+### Local approval broker (no laggy ssh -X)
+
+The per-session (distant) broker on the server forwards approval requests to a
+**local broker on the machine where the human launched `opencode`** whenever
+one is reachable. The local broker shows a native `zenity`/`kdialog`/`yad`
+dialog on the launcher's own display, so `ssh -X` is no longer needed for
+approvals. Locally, the same mechanism backs the mirrored `llm` account: the
+per-session broker finds the human's local broker socket and shows the
+graphical approval dialog on the client desktop; if the daemon is not running,
+the per-session broker itself falls back to the launcher's local display.
+
+How the connection works:
+
+- The client `~/.local/bin/opencode-local-broker` listens on the private Unix
+  socket `~/.local/state/opencode/local-broker.sock`.
+- `~/.local/bin/opencode-local-broker-tunnel` keeps a reverse stream-local SSH
+  forward alive:
+  `-R /home/<user>/.local/state/opencode/local-broker-remote.sock:/home/<user>/.local/state/opencode/local-broker.sock`.
+  SSH creates the server-side socket in the launcher user's private home
+  directory (mode 0700), so the `llm` account cannot replace it. Keeping the
+  local and remote socket names distinct also avoids self-forwarding conflicts
+  when the same account is used on both ends.
+- The distant broker connects to that forwarded socket and asks for a decision
+  (`approve`, `deny`, `accept10`); it still validates the token, builds and
+  executes the command on the server. The local broker never executes anything.
+- `~/.local/bin/opencode-local-broker-ensure` starts the broker and tunnel when
+  needed and is wired into the server's `~/.ssh/config` `Host` block through
+  `PermitLocalCommand yes` / `LocalCommand ...` (and invoked by `install.sh`).
+- Sudo's own password/askpass prompt is also forwarded to the local broker:
+  `/usr/local/lib/opencode/askpass-client` sends an `askpass` request to the
+  local broker, which shows a native password dialog (`zenity --password`,
+  `kdialog --password`, or `yad --entry --hide-text`) locally and returns the
+  password only to sudo on the server over the same encrypted/private path.
+  Cancelling the dialog fails sudo authentication; if the local broker or
+  display is unavailable, `askpass.sh` falls back to its server-side GUI/TTY
+  prompt.
+- If the local broker is not running, has no local display, or is disabled with
+  `OPENCODE_LOCAL_BROKER_DISABLED=1`, the distant broker logs it and falls back
+  to its own display/TTY prompt.
+
+Logs: `~/.local/state/opencode/local-broker.log` and
+`~/.local/state/opencode/local-broker-tunnel.log` on the client; the distant
+broker logs to `/run/opencode/session-*/broker.log` on the server.
+
+The privileged one-time setup (Rust launcher/distant broker/local broker/sudo
+shim, `/run/opencode`, `%llm ALL=(llm) NOPASSWD: ALL`, visual prompt tool)
+lives in `server/`. The machine must already have the `llm` user and group (the
+client `./install.sh --local-llm` can create them):
+
+```sh
+./server/install-server.sh
+# optional, if /tmp is not tmpfs and zram/swap exist:
+./server/install-server.sh --configure-tmp
+```
+
+The privileged server setup is deliberately **not** run by `install.sh`. Run it
+as your normal user; it builds with cargo in your own cache and calls `sudo`
+only for the root-owned install steps. If rustup has no default toolchain it
+selects nightly; otherwise it copies your existing default toolchain name to
+the `llm` account. See [`server/README.md`](server/README.md).
+
+The client `install.sh` **does** sync the OpenCode config to the on-server
+`llm` account (`/home/llm/.config/opencode`) over SSH as soon as the client
+user is in group `llm` on the server, preserving `local.key`, `launcher.md`
+and `service.json` and re-adding the `launcher.md` instructions. It also
+installs the local approval broker on the client. The on-server OpenCode config
+and the local human OpenCode config therefore come from the same bundle.
+
 ## Install
 
 ```sh
-git clone git@github.com:louwenus/opencode-config.git ~/llm/remote   # or pull
-cd ~/llm/remote && ./install.sh
+git clone git@github.com:louwenus/opencode-config.git ~/remote   # or pull
+cd ~/remote && ./install.sh
 opencode service restart    # or restart the TUI
 ```
 
 `install.sh` backs up the existing `~/.config/opencode` to
 `/tmp/opencode/backup-<timestamp>`, installs config/agents/plugins, removes
-stale agent files not in the bundle, and fetches the bearer key if missing.
+stale agent files not in the bundle, fetches the bearer key if missing,
+installs/starts the local approval broker, adds the `LocalCommand` to the
+server `Host` block in `~/.ssh/config`, and syncs the same config to the
+`llm` account on the server (`server/install-llm-config.sh`). The local broker
+binary is built from `server/rust/` with cargo when available, else copied
+from `/usr/local/lib/opencode/local-broker` on the server if present.
+
+By default, when run on a client (`ON_SERVER=0`), it also connects to
+`$SERVER` as the current user, clones/updates the repo at `~/remote` on the
+server (or `$LLM_REMOTE_REPO` if set), syncs the local working tree over
+top (so uncommitted changes work too), and runs
+`./install.sh --no-local-llm --no-tmp --server "$SERVER"` there for the
+current user. That installs the server-side OpenCode config and local broker
+helper scripts for that user, and updates the server `llm` config. The
+privileged one-time server pieces still require `server/install-server.sh`
+once per server as your normal user; the remote run warns if they are missing.
+Use `--no-remote-setup` to keep `./install.sh` entirely local for the user
+side (apart from the bearer-key fetch).
+
+Optional flags:
+
+```sh
+./install.sh --local-llm        # create/configure a local llm account
+./install.sh --no-local-broker  # skip local approval broker setup
+./install.sh --no-server-config # do not sync config to llm on the server
+./install.sh --no-remote-setup  # do not clone repo / run install.sh on server
+./install.sh --configure-tmp    # RAM-backed /tmp with disk spill (zram/swap)
+./install.sh --server HOST      # GPU box (default deserts.mwaaa.fr)
+```
+
+On a client machine the local setup mirrors the on-server setup by default:
+`install.sh` creates/updates the local `llm` user and group, installs its
+OpenCode config and key/tunnel settings, copies the real OpenCode binary for
+it, installs the local launcher + per-session broker + sudo shim + graphical
+prompt tool via `server/install-server.sh`, and starts the local approval
+broker. Running `opencode` from a graphical session then launches as `llm`
+through the wrapper and shows approvals in a native graphical dialog
+(`zenity`/`kdialog`/`yad`), using the local broker/display on the client. Use
+`--no-local-llm` to skip this on a client; on the server (`ON_SERVER=1`) the
+mirror is skipped automatically because `server/install-server.sh` already
+manages the server `llm` account. It prints the cleanup commands
+(`userdel -r llm`, `gpasswd -d <you> llm`).
 
 ## Toolchains and packages
 
@@ -123,7 +255,13 @@ client/opencode/
   agents/            # precise, orchestrator, qwen, qwen-fast, verifier
                      # (bigpickle is defined in opencode.json)
   plugins/           # host-setup.ts, llm-tunnel.ts, rtk.ts (auto-loaded)
-install.sh           # install into ~/.config/opencode (+ backup, key fetch)
+install.sh           # client/local-llm installer (+ backup, key fetch)
+server/
+  rust/              # Rust launcher, broker, run helper, sudo shim
+  files/             # askpass, launcher.md, /run + tmp-ram boot files
+  install-server.sh  # one-time setup (builds as you, sudo for root steps)
+  install-llm-config.sh # install/sync config into the llm account on a host
+  README.md          # server setup details
 tunnel.sh            # manual SSH tunnel helper
 test-tunnel.sh       # tunnel round-trip test
 secrets/local.key    # bearer key (gitignored)

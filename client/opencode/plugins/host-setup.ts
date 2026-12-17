@@ -24,7 +24,7 @@
 //   1. Log the detected mode (local vs remote) for diagnostics.
 //   2. Ensure the bearer key exists at ~/.config/opencode/local.key:
 //      a. already present            -> use it
-//      b. repo copy present          -> copy from ~/llm/remote/secrets/local.key
+//      b. repo copy present          -> copy from ~/remote/secrets/local.key
 //      c. otherwise                  -> scp from deserts.mwaaa.fr (timeout,
 //         errors ignored — a missing key only causes 401s, never a crash).
 //      Note: the config's {file:} substitution happens at parse time, so a

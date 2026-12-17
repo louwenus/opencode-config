@@ -1,0 +1,20 @@
+#!/usr/bin/openrc-run
+description="Create the shared /run/opencode runtime directory"
+
+depend() {
+    need localmount
+}
+
+start() {
+    ebegin "Creating /run/opencode"
+    mkdir -p /run/opencode
+    chown root:llm /run/opencode
+    chmod 2770 /run/opencode
+    eend $?
+}
+
+stop() {
+    ebegin "Removing /run/opencode"
+    rm -rf /run/opencode
+    eend $?
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/openrc-run
+description="RAM-backed /tmp with a disk shadow at /var/tmp/tmp-shadow"
+
+depend() {
+    need localmount
+    before local
+}
+
+start() {
+    ebegin "Mounting RAM-backed /tmp"
+    /usr/local/lib/opencode/tmp-ram-start.sh
+    eend $?
+}
+
+stop() {
+    ebegin "Unmounting RAM-backed /tmp"
+    /usr/local/lib/opencode/tmp-ram-stop.sh
+    eend $?
+}

@@ -1,0 +1,407 @@
+//! Shared helpers for the OpenCode llm launcher/broker/sudo shim.
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::ffi::{CStr, CString};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const LIB: &str = "/usr/local/lib/opencode";
+pub const RUN: &str = "/run/opencode";
+pub const LLM_USER: &str = "llm";
+pub const ASKPASS: &str = "/usr/local/lib/opencode/askpass.sh";
+pub const SUDO_BIN: &str = "/usr/bin/sudo";
+pub const CACHE_SECONDS: u64 = 600;
+pub const PROMPT_TIMEOUT: u64 = 120;
+
+fn default_request_kind() -> String {
+    "approval".to_string()
+}
+
+/// Candidate local broker sockets, in preference order:
+/// 1. explicit OPENCODE_LOCAL_BROKER_SOCKET override
+/// 2. the local broker daemon on this machine
+/// 3. the reverse-forwarded socket exposed by SSH on the distant host
+pub fn local_broker_sockets(user: &str) -> Vec<PathBuf> {
+    if let Some(path) = env::var_os("OPENCODE_LOCAL_BROKER_SOCKET") {
+        if !path.is_empty() {
+            return vec![PathBuf::from(path)];
+        }
+    }
+    if let Some(home) = home_for(user) {
+        let state = PathBuf::from(home).join(".local/state/opencode");
+        return vec![
+            state.join("local-broker.sock"),
+            state.join("local-broker-remote.sock"),
+        ];
+    }
+    vec![PathBuf::from(format!(
+        "/run/user/{}/opencode-local-broker.sock",
+        passwd_by_name(user).map(|p| p.uid).unwrap_or(0)
+    ))]
+}
+
+pub fn local_broker_socket(user: &str) -> PathBuf {
+    local_broker_sockets(user)
+        .into_iter()
+        .find(|path| path.exists())
+        .unwrap_or_else(|| {
+            home_for(user)
+                .map(|home| {
+                    PathBuf::from(home)
+                        .join(".local/state/opencode/local-broker-remote.sock")
+                })
+                .unwrap_or_else(|| PathBuf::from("/tmp/opencode-local-broker.sock"))
+        })
+}
+
+pub fn local_broker_disabled() -> bool {
+    matches!(
+        env::var("OPENCODE_LOCAL_BROKER_DISABLED").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    )
+}
+
+pub fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+    if rc == 0 {
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[..end]).into_owned()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// Request sent from a distant/session broker (or the askpass helper) to the
+/// launcher's local broker over a private Unix socket forwarded by SSH.
+/// `kind` is "approval" (default) or "askpass".
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct LocalApprovalRequest {
+    #[serde(default = "default_request_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub launcher: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub extra: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct LocalApprovalReply {
+    #[serde(default)]
+    pub decision: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct LauncherInfo {
+    pub user: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub wheel: bool,
+    pub token: String,
+    pub socket: String,
+    pub session_dir: String,
+    pub launcher_pid: i32,
+    #[serde(default)]
+    pub tty: Option<String>,
+    #[serde(default)]
+    pub display: Option<String>,
+    #[serde(default)]
+    pub xauthority: Option<String>,
+    #[serde(default)]
+    pub wayland_display: Option<String>,
+    #[serde(default)]
+    pub ssh_connection: Option<String>,
+    #[serde(default)]
+    pub ssh_tty: Option<String>,
+    #[serde(default)]
+    pub xdg_session_type: Option<String>,
+    pub created: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Passwd {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: String,
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut buf = vec![0u8; bytes];
+    File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    let mut out = String::with_capacity(bytes * 2);
+    for b in buf {
+        out.push_str(&format!("{:02x}", b));
+    }
+    Ok(out)
+}
+
+fn copy_c_string(ptr: *const libc::c_char) -> String {
+    if ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+pub fn passwd_by_name(name: &str) -> Option<Passwd> {
+    let cname = CString::new(name).ok()?;
+    let mut size = 16 * 1024usize;
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut buf = vec![0 as libc::c_char; size];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwnam_r(
+                cname.as_ptr(),
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && size < 1024 * 1024 {
+            size *= 2;
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        return Some(Passwd {
+            name: copy_c_string(pwd.pw_name),
+            uid: pwd.pw_uid,
+            gid: pwd.pw_gid,
+            home: copy_c_string(pwd.pw_dir),
+        });
+    }
+}
+
+pub fn passwd_by_uid(uid: u32) -> Option<Passwd> {
+    let mut size = 16 * 1024usize;
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut buf = vec![0 as libc::c_char; size];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && size < 1024 * 1024 {
+            size *= 2;
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        return Some(Passwd {
+            name: copy_c_string(pwd.pw_name),
+            uid: pwd.pw_uid,
+            gid: pwd.pw_gid,
+            home: copy_c_string(pwd.pw_dir),
+        });
+    }
+}
+
+pub fn group_by_name(name: &str) -> Option<u32> {
+    let cname = CString::new(name).ok()?;
+    let mut size = 16 * 1024usize;
+    loop {
+        let mut grp: libc::group = unsafe { std::mem::zeroed() };
+        let mut buf = vec![0 as libc::c_char; size];
+        let mut result: *mut libc::group = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getgrnam_r(
+                cname.as_ptr(),
+                &mut grp,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && size < 1024 * 1024 {
+            size *= 2;
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        return Some(grp.gr_gid);
+    }
+}
+
+pub fn user_in_group(user: &str, group: &str) -> bool {
+    if user == "root" {
+        return true;
+    }
+    let Some(pw) = passwd_by_name(user) else {
+        return false;
+    };
+    let Some(want_gid) = group_by_name(group) else {
+        return false;
+    };
+    if pw.gid == want_gid {
+        return true;
+    }
+    let Ok(cuser) = CString::new(user) else {
+        return false;
+    };
+    let mut cap: usize = 32;
+    loop {
+        let mut groups = vec![0 as libc::gid_t; cap];
+        let mut ngroups = cap as libc::c_int;
+        let rc = unsafe {
+            libc::getgrouplist(
+                cuser.as_ptr(),
+                pw.gid,
+                groups.as_mut_ptr(),
+                &mut ngroups,
+            )
+        };
+        if rc >= 0 {
+            let n = (ngroups.max(0) as usize).min(groups.len());
+            groups.truncate(n);
+            return groups.contains(&want_gid);
+        }
+        if ngroups <= cap as libc::c_int || cap > 1024 * 1024 {
+            return false;
+        }
+        cap = ngroups as usize;
+    }
+}
+
+pub fn current_username() -> Option<String> {
+    let uid = unsafe { libc::getuid() };
+    passwd_by_uid(uid).map(|p| p.name)
+}
+
+pub fn llm_ids() -> Option<(u32, u32)> {
+    let pw = passwd_by_name(LLM_USER)?;
+    let gid = group_by_name(LLM_USER).unwrap_or(pw.gid);
+    Some((pw.uid, gid))
+}
+
+pub fn home_for(user: &str) -> Option<String> {
+    passwd_by_name(user).map(|p| p.home)
+}
+
+pub fn chown_path(path: &Path, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+    let cpath = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let rc = unsafe {
+        libc::chown(
+            cpath.as_ptr(),
+            uid.unwrap_or(u32::MAX),
+            gid.unwrap_or(u32::MAX),
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub fn chmod_path(path: &Path, mode: u32) -> io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+pub fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if let Ok(meta) = fs::metadata(&candidate) {
+            if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c))
+    {
+        return value.to_string();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub fn shell_join(args: &[String]) -> String {
+    args.iter()
+        .map(|a| shell_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+pub fn ct_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+pub fn load_launcher(path: &str) -> Result<LauncherInfo, String> {
+    let data = fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    serde_json::from_slice(&data).map_err(|e| format!("cannot parse {path}: {e}"))
+}
+
+/// Open a file mode 0600 when creating it, without changing an existing mode.
+pub fn open_private_append(path: &Path) -> io::Result<File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    let _ = chmod_path(path, 0o600);
+    Ok(file)
+}
