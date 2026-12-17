@@ -49,6 +49,20 @@ run_root() {
     log "  why: $why"
     sudo "$@"
 }
+run_as_llm() {
+    local why="$1"; shift
+    local llm_uid llm_gid
+    llm_uid="$(getent passwd llm 2>/dev/null | cut -d: -f3 || true)"
+    llm_gid="$(getent passwd llm 2>/dev/null | cut -d: -f4 || true)"
+    if have setpriv && [ -n "$llm_uid" ] && [ -n "$llm_gid" ]; then
+        run_root "$why" setpriv --reuid "$llm_uid" --regid "$llm_gid" --init-groups -- "$@"
+    elif have runuser; then
+        run_root "$why" runuser -u llm -- "$@"
+    else
+        log "WARNING: neither setpriv nor runuser is available; cannot run as llm: $*"
+        return 1
+    fi
+}
 have() { command -v "$1" >/dev/null 2>&1; }
 
 backup_if_exists() {
@@ -174,25 +188,14 @@ configure_llm_rustup() {
         log "llm has no rustup; no default toolchain to copy"
         return 0
     fi
-    local llm_uid llm_gid runner=()
-    llm_uid="$(getent passwd llm | cut -d: -f3 || true)"
-    llm_gid="$(getent passwd llm | cut -d: -f4 || true)"
-    if have setpriv && [ -n "$llm_uid" ] && [ -n "$llm_gid" ]; then
-        runner=(setpriv --reuid "$llm_uid" --regid "$llm_gid" --init-groups --)
-    elif have runuser; then
-        runner=(runuser -u llm --)
-    else
-        log "WARNING: neither setpriv nor runuser is available; cannot set llm's rustup default"
-        return 0
-    fi
     log "copying your rustup default '$want' to the llm account"
-    if ! run_root "install $want for llm's rustup" \
-        "${runner[@]}" env HOME="$lhome" "$lrustup" toolchain install "$want"; then
+    if ! run_as_llm "install $want for llm's rustup" \
+        env HOME="$lhome" "$lrustup" toolchain install "$want"; then
         log "WARNING: could not install $want for llm; continuing"
         return 0
     fi
-    if ! run_root "set llm's rustup default to $want" \
-        "${runner[@]}" env HOME="$lhome" "$lrustup" default "$want"; then
+    if ! run_as_llm "set llm's rustup default to $want" \
+        env HOME="$lhome" "$lrustup" default "$want"; then
         log "WARNING: could not set llm's default to $want; continuing"
     fi
 }
@@ -285,6 +288,8 @@ fi
 # --- llm OpenCode instructions ------------------------------------------
 log "why: tell the llm agent how to use the sudo shim and who launched it"
 LLM_CFG="$LLM_HOME/.config/opencode"
+run_root "fix existing llm config/ownership" sh -c \
+    'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ "$LLM_CFG"
 if run_root "check whether $LLM_CFG exists" test -d "$LLM_CFG"; then
     install_file "$FILES/usr/local/lib/opencode/launcher.md" "$LLM_CFG/launcher.md" 0644 llm llm
     if run_root "check whether $LLM_CFG/opencode.json exists" test -f "$LLM_CFG/opencode.json"; then
@@ -321,7 +326,10 @@ PY
     else
         log "WARNING: $LLM_CFG/opencode.json not found; launcher.md installed only"
     fi
-    run_root "create llm .local/bin" install -d -m 0755 -o llm -g llm "$LLM_HOME/.local/bin"
+    run_root "fix existing llm .local ownership" sh -c \
+        'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ "$LLM_HOME/.local"
+    run_as_llm "create llm .local/bin as llm" install -d -m 0755 "$LLM_HOME/.local/bin"
+    run_root "fix llm .local ownership" chown -R llm:llm "$LLM_HOME/.local"
     run_root "link the sudo shim for llm" ln -sfn /usr/local/lib/opencode/bin/sudo "$LLM_HOME/.local/bin/sudo"
     run_root "fix the sudo shim link ownership" chown -h llm:llm "$LLM_HOME/.local/bin/sudo"
     log "linked $LLM_HOME/.local/bin/sudo -> /usr/local/lib/opencode/bin/sudo"
@@ -391,6 +399,10 @@ if [ "$CONFIGURE_TMP" -eq 1 ]; then
         fi
     fi
 fi
+
+run_root "fix llm home managed directory ownership" sh -c \
+    'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ \
+    "$LLM_HOME/.config" "$LLM_HOME/.ssh" "$LLM_HOME/.local" "$LLM_HOME/.opencode"
 
 echo
 log "server setup complete (built as $USER_NAME, installed with sudo)"

@@ -121,6 +121,17 @@ run_root() {
     if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
     sudo "$@"
 }
+run_as_llm() {
+    local why="$1"; shift
+    local luid lgid
+    luid="$(getent passwd llm 2>/dev/null | cut -d: -f3 || true)"
+    lgid="$(getent passwd llm 2>/dev/null | cut -d: -f4 || true)"
+    if have setpriv && [ -n "$luid" ] && [ -n "$lgid" ]; then
+        run_root "$why" setpriv --reuid "$luid" --regid "$lgid" --init-groups -- "$@"
+    else
+        run_root "$why" runuser -u llm -- "$@"
+    fi
+}
 have() { command -v "$1" >/dev/null 2>&1; }
 ssh_srv() {
     ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "$SERVER" "$@"
@@ -779,14 +790,19 @@ setup_local_llm() {
     lcfg="$lhome/.config/opencode"
     LLM_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/opencode-llm.XXXXXX")"
 
+    run_root "fix llm home directory ownership" chown llm:llm "$lhome"
+    run_root "fix existing llm config/ssh/local/opencode ownership" sh -c \
+        'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ \
+        "$lhome/.config" "$lhome/.ssh" "$lhome/.local" "$lhome/.opencode"
+
     if [ -d "$lcfg" ] && [ -n "$(ls -A "$lcfg" 2>/dev/null)" ]; then
         local llm_backup="/tmp/opencode/backup-llm-$STAMP"
         run_root "back up the local llm OpenCode config" mkdir -p "$llm_backup"
         run_root "copy the local llm OpenCode config backup" cp -a "$lcfg/." "$llm_backup/"
         log "backed up existing local llm config -> $llm_backup"
     fi
-    run_root "create llm OpenCode config directory" install -d -m 0755 -o llm -g llm "$lcfg"
-    run_root "create llm OpenCode subdirectories" install -d -m 0755 -o llm -g llm "$lcfg/agents" "$lcfg/plugins"
+    run_as_llm "create llm OpenCode config directories as llm" install -d -m 0755 "$lcfg" "$lcfg/agents" "$lcfg/plugins"
+    run_root "fix llm config ownership" chown -R llm:llm "$lcfg"
     run_root "copy the OpenCode config for llm" cp -a "$SRC/." "$lcfg/"
     for f in "$lcfg"/agents/*.md; do
         [ -e "$f" ] || continue
@@ -804,20 +820,12 @@ setup_local_llm() {
         keytype="mldsa44-ed25519"
         keyfile="$lhome/.ssh/id_mldsa44_ed25519"
     fi
-    run_root "prepare llm SSH directory" install -d -m 0700 -o llm -g llm "$lhome/.ssh"
+    run_as_llm "prepare llm SSH directory as llm" install -d -m 0700 "$lhome/.ssh"
+    run_root "fix llm SSH directory ownership" chown llm:llm "$lhome/.ssh"
     # The llm home is not readable by the caller, so check as root.
     if ! run_root "check whether $keyfile exists for llm" test -f "$keyfile"; then
-        local luid lgid
-        luid="$(getent passwd llm | cut -d: -f3)"
-        lgid="$(getent passwd llm | cut -d: -f4)"
-        if have setpriv && [ -n "$luid" ] && [ -n "$lgid" ]; then
-            run_root "generate an SSH key for llm" \
-                setpriv --reuid "$luid" --regid "$lgid" --init-groups -- \
-                env HOME="$lhome" ssh-keygen -t "$keytype" -N '' -C "llm@$(hostname -s)" -f "$keyfile"
-        else
-            run_root "generate an SSH key for llm" \
-                runuser -u llm -- env HOME="$lhome" ssh-keygen -t "$keytype" -N '' -C "llm@$(hostname -s)" -f "$keyfile"
-        fi
+        run_as_llm "generate an SSH key for llm" \
+            env HOME="$lhome" ssh-keygen -t "$keytype" -N '' -C "llm@$(hostname -s)" -f "$keyfile"
     fi
     run_root "fix llm SSH key permissions" chmod 600 "$keyfile"
     run_root "fix llm SSH public key permissions" chmod 644 "$keyfile.pub"
@@ -897,7 +905,8 @@ EOF
         fi
     fi
     if [ -n "$human_bin" ]; then
-        run_root "create the llm OpenCode binary directory" install -d -m 0755 -o llm -g llm "$lhome/.opencode/bin"
+        run_as_llm "create the llm OpenCode binary directory as llm" install -d -m 0755 "$lhome/.opencode/bin"
+        run_root "fix llm .opencode ownership" chown -R llm:llm "$lhome/.opencode"
         run_root "copy the OpenCode binary for the llm account" install -m 0755 -o llm -g llm "$human_bin" "$lhome/.opencode/bin/opencode"
     elif [ ! -x "$lhome/.opencode/bin/opencode" ] && [ ! -x /usr/bin/opencode ]; then
         warn "no OpenCode binary found for llm; install OpenCode or set OPENCODE_REAL_BIN"
@@ -912,6 +921,9 @@ EOF
     else
         warn "local launcher/broker setup failed; run: $SCRIPT_DIR/server/install-server.sh"
     fi
+    run_root "fix llm home ownership after setup" sh -c \
+        'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ \
+        "$lhome/.config" "$lhome/.ssh" "$lhome/.local" "$lhome/.opencode"
     log "local llm setup complete (run 'opencode' from a graphical session to use the local graphical broker)"
 }
 
