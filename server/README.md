@@ -4,9 +4,9 @@ This directory contains the **privileged, one-time** server-side pieces. They
 are intentionally **not** invoked by the client `install.sh`. Run them once per
 machine as your normal user, then use the client installer for each user.
 
-The launcher, broker, run helper and `sudo` shim are **Rust** programs in
-`server/rust/`. `install-server.sh` builds them with cargo and installs the
-binaries. Rust is installed automatically when needed:
+The launcher, brokers, native dialog helper, askpass client, run helper and
+`sudo` shim are **Rust** programs in `server/rust/`. `install-server.sh` builds
+them with cargo and installs the binaries. Rust is installed automatically when needed:
 
 - the `cargo`/`rustc` already in your `PATH`, or
 - a user-level rustup installation (never a root-owned cargo build).
@@ -62,7 +62,7 @@ The script logs every sudo command and why, backs up changed files under
 with `visudo` before installing it. It does not touch the llama-server service.
 
 `--configure-tmp` writes the boot configuration but does **not** mount `/tmp`
-immediately. The on-disk `/tmp` is bound to `/var/tmp/tmp-shadow` at the next
+immediately; `--force-tmp` skips the check for an existing zram/swap target. The on-disk `/tmp` is bound to `/var/tmp/tmp-shadow` at the next
 boot; tmpfs pages then spill to zram first, then to swap, as normal Linux swap
 behaviour.
 
@@ -126,8 +126,8 @@ and `opencode-local-broker-tunnel`, and wires the ensure script into the SSH
 `Host` block. The local broker only prompts and returns
 `approve`/`deny`/`accept10`; it never runs commands. For sudo's password
 prompt, `askpass.sh` runs `/usr/local/lib/opencode/askpass-client`, which asks
-the local broker for the password over the same forwarded socket and shows a
-native local password dialog (`zenity --password`/`kdialog --password`/`yad`).
+the local broker for the password over the same forwarded socket and shows the
+native `opencode-gui password` dialog (falling back to `zenity`/`kdialog`/`yad`).
 Cancelling fails sudo authentication; an unavailable local broker/display
 falls back to the server-side GUI/TTY askpass. Set
 `OPENCODE_LOCAL_BROKER_DISABLED=1` to bypass it.

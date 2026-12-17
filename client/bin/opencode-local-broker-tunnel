@@ -1,0 +1,63 @@
+#!/bin/sh
+# Keep a reverse stream-local SSH forward alive so the distant broker can
+# reach the local approval broker on this machine.
+set -eu
+umask 077
+CONF="$HOME/.config/opencode/local-broker.conf"
+[ -r "$CONF" ] || exit 0
+# shellcheck disable=SC1090
+. "$CONF"
+[ "${LOCAL_BROKER_ENABLED:-0}" = "1" ] || exit 0
+STATE="$HOME/.local/state/opencode"
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+PID="$STATE/local-broker-tunnel.pid"
+printf '%s\n' "$$" >"$PID"
+child=""
+cleanup() {
+    [ -n "${child:-}" ] && kill "$child" 2>/dev/null || true
+    rm -f "$PID"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 0' INT TERM HUP
+fails=0
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+while :; do
+    log "connecting reverse approval socket $LOCAL_BROKER_REMOTE_SOCKET -> $LOCAL_BROKER_LOCAL_SOCKET on $LOCAL_BROKER_HOST"
+    set -- -N -T \
+        -o BatchMode=yes \
+        -o PermitLocalCommand=no \
+        -o ExitOnForwardFailure=yes \
+        -o StreamLocalBindUnlink=yes \
+        -o ServerAliveInterval=15 \
+        -o ServerAliveCountMax=3 \
+        -o TCPKeepAlive=yes \
+        -o ConnectTimeout=10 \
+        -R "$LOCAL_BROKER_REMOTE_SOCKET:$LOCAL_BROKER_LOCAL_SOCKET"
+    if [ -n "${LOCAL_BROKER_USER:-}" ]; then
+        set -- "$@" -l "$LOCAL_BROKER_USER"
+    fi
+    set -- "$@" "$LOCAL_BROKER_HOST"
+    ssh "$@" &
+    child=$!
+    if wait "$child"; then rc=0; else rc=$?; fi
+    child=""
+    if [ "$rc" -eq 0 ]; then
+        log "ssh exited cleanly; retrying in 5 s"
+        sleep 5
+        continue
+    fi
+    if [ "$rc" -eq 255 ]; then
+        fails=$((fails + 1))
+        if [ "$fails" -ge 3 ]; then
+            log "ssh failed 3 times; retrying in 15 s"
+            fails=0
+            sleep 15
+            continue
+        fi
+    else
+        fails=0
+    fi
+    log "ssh exited ($rc); retrying in 5 s"
+    sleep 5
+done

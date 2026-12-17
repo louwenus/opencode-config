@@ -1,10 +1,8 @@
 import { execFile } from "node:child_process"
 
-// Desktop notifications, mirroring the Claude Code hooks in ~/.claude/settings.json:
-// a question for the user, and a finished turn ("Plan ready" when the plan agent
-// finished, since opencode's plan agent has no separate approval step). Silent
-// for permission prompts and idle. OC_NO_NOTIFY=1 (set by ~/script/oc-delegate)
-// turns it off.
+// Desktop notifications for questions and finished top-level turns ("Plan
+// ready" when the plan agent finishes). Silent for subagent sessions and
+// permission prompts. OC_NO_NOTIFY=1 disables notifications.
 function notify(body: string) {
   if (process.env.OC_NO_NOTIFY === "1") return
   try {

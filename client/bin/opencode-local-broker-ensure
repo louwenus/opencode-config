@@ -1,0 +1,42 @@
+#!/bin/sh
+# Start the local approval broker and its reverse SSH socket forward if needed.
+set -eu
+umask 077
+CONF="$HOME/.config/opencode/local-broker.conf"
+[ -r "$CONF" ] || exit 0
+# shellcheck disable=SC1090
+. "$CONF"
+[ "${LOCAL_BROKER_ENABLED:-0}" = "1" ] || exit 0
+# Dialogs need a local graphical session; without one the distant broker
+# falls back to its own TTY prompt.
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then exit 0; fi
+STATE="$HOME/.local/state/opencode"
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+LOCK="$STATE/ensure.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then exit 0; fi
+trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+BIN="$HOME/.local/bin/opencode-local-broker"
+TUNNEL="$HOME/.local/bin/opencode-local-broker-tunnel"
+PID_BROKER="$STATE/local-broker.pid"
+PID_TUNNEL="$STATE/local-broker-tunnel.pid"
+[ -x "$BIN" ] || exit 0
+if [ ! -f "$PID_BROKER" ] || ! kill -0 "$(cat "$PID_BROKER" 2>/dev/null || printf 0)" 2>/dev/null; then
+    rm -f "$PID_BROKER" "$LOCAL_BROKER_LOCAL_SOCKET"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$BIN" --socket "$LOCAL_BROKER_LOCAL_SOCKET" --pid-file "$PID_BROKER" \
+            --log "$STATE/local-broker.log" </dev/null >>"$STATE/local-broker.log" 2>&1 &
+    else
+        nohup "$BIN" --socket "$LOCAL_BROKER_LOCAL_SOCKET" --pid-file "$PID_BROKER" \
+            --log "$STATE/local-broker.log" </dev/null >>"$STATE/local-broker.log" 2>&1 &
+    fi
+fi
+if [ -x "$TUNNEL" ] && { [ ! -f "$PID_TUNNEL" ] || ! kill -0 "$(cat "$PID_TUNNEL" 2>/dev/null || printf 0)" 2>/dev/null; }; then
+    rm -f "$PID_TUNNEL"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$TUNNEL" </dev/null >>"$STATE/local-broker-tunnel.log" 2>&1 &
+    else
+        nohup "$TUNNEL" </dev/null >>"$STATE/local-broker-tunnel.log" 2>&1 &
+    fi
+fi
+exit 0

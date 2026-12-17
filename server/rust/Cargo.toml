@@ -2,7 +2,7 @@
 name = "opencode-llm"
 version = "0.1.0"
 edition = "2021"
-description = "OpenCode llm launcher, per-session approval broker, and sudo shim"
+description = "OpenCode llm launcher, approval brokers, native GUI dialog, askpass helper, and sudo shim"
 license = "MIT"
 
 [dependencies]

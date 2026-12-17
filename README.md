@@ -20,9 +20,9 @@ The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`
 `client/opencode/opencode.json` is static and hostname-independent: one
 provider (`local`, models `qwen4-fast` REAP50 32K and `qwen4-precise`
 IQ3_XXS 64K — the llama.cpp slot is 65536 tokens and `parallel = 2`),
-agents `precise` (default), `bigpickle`, `orchestrator`, the local workers
-`qwen` and `qwen-fast`, and the read-only `verifier`. The router keeps one
-model resident (`--models-max 1`): requesting the other one evicts it and
+agents `precise` (default), `bigpickle`, `orchestrator`, `deepseek`, the
+local workers `qwen` and `qwen-fast`, and the read-only `verifier`. The router
+keeps one model resident (`--models-max 1`): requesting the other one evicts it and
 pays a full reload (roughly 1-3 minutes on a cold page cache).
 
 The **llm-tunnel** plugin (auto-loaded from `~/.config/opencode/plugins/`)
@@ -58,9 +58,10 @@ rerunning `install.sh`: on startup it finds the repo checkout
 (`$OPENCODE_CONFIG_REPO`, `~/.config/opencode/repo.path`, `~/remote`,
 `/home/llm/remote`, or a parent of cwd), copies any `client/opencode` file
 whose repo mtime is newer than the installed file (new files are always
-copied), and preserves `local.key`, `service.json`, `launcher.md`,
-`local-broker.conf`, `repo.path` and `opencode.json` `instructions`. A stale
-checkout never overwrites a newer installed file. It also runs a throttled
+copied), leaves per-host files (`local.key`, `repo.path`, `service.json`,
+`launcher.md`, `local-broker.conf`, `llm-tunnel.json`) in place, and merges
+`opencode.json` `instructions`. A stale checkout never overwrites a newer
+installed file. It also runs a throttled
 `git fetch` asynchronously and logs / desktop-notifies when the current branch
 is behind its upstream (the repo is not auto-pulled). Configure via
 `~/.config/opencode/config-update.json`
@@ -153,9 +154,9 @@ How the connection works:
   `PermitLocalCommand yes` / `LocalCommand ...` (and invoked by `install.sh`).
 - Sudo's own password/askpass prompt is also forwarded to the local broker:
   `/usr/local/lib/opencode/askpass-client` sends an `askpass` request to the
-  local broker, which shows a native password dialog (`zenity --password`,
-  `kdialog --password`, or `yad --entry --hide-text`) locally and returns the
-  password only to sudo on the server over the same encrypted/private path.
+  local broker, which shows the native `opencode-gui password` dialog (falling
+  back to `zenity`, `kdialog`, or `yad`) locally and returns the password only
+  to sudo on the server over the same encrypted/private path.
   Cancelling the dialog fails sudo authentication; if the local broker or
   display is unavailable, `askpass.sh` falls back to its server-side GUI/TTY
   prompt.
@@ -168,9 +169,10 @@ Logs: `~/.local/state/opencode/local-broker.log` and
 broker logs to `/run/opencode/session-*/broker.log` on the server.
 
 The privileged one-time setup (Rust launcher/distant broker/local broker/sudo
-shim, `/run/opencode`, `%llm ALL=(llm) NOPASSWD: ALL`, visual prompt tool)
-lives in `server/`. The machine must already have the `llm` user and group (the
-client `./install.sh --local-llm` can create them):
+shim/askpass helper/native `opencode-gui` dialog, `/run/opencode`,
+`%llm ALL=(llm) NOPASSWD: ALL`) lives in `server/`. The machine must already
+have the `llm` user and group (the client `./install.sh --local-llm` can
+create them):
 
 ```sh
 ./server/install-server.sh
@@ -273,9 +275,9 @@ OpenCode config and key/tunnel settings, copies the real OpenCode binary for
 it, installs the local launcher + per-session broker + sudo shim + graphical
 prompt tool via `server/install-server.sh`, and starts the local approval
 broker. Running `opencode` from a graphical session then launches as `llm`
-through the wrapper and shows approvals in a native graphical dialog
-(`zenity`/`kdialog`/`yad`), using the local broker/display on the client. Use
-`--no-local-llm` to skip this on a client; on the server (`ON_SERVER=1`) the
+through the wrapper and shows approvals in the native `opencode-gui` dialog
+(falling back to `zenity`/`kdialog`/`yad`), using the local broker/display on
+the client. Use `--no-local-llm` to skip this on a client; on the server (`ON_SERVER=1`) the
 mirror is skipped automatically because `server/install-server.sh` already
 manages the server `llm` account. It prints the cleanup commands
 (`userdel -r llm`, `gpasswd -d <you> llm`).
@@ -313,12 +315,14 @@ client/opencode/
   opencode.json      # static unified config (one provider, agents, plugins)
   dcp.jsonc          # dcp plugin settings
   agents/            # precise, orchestrator, qwen, qwen-fast, verifier
-                     # (bigpickle is defined in opencode.json)
+                     # (bigpickle and deepseek are defined in opencode.json)
   plugins/           # host-setup.ts, llm-tunnel.ts, config-update.ts, notify.ts, rtk.ts
+client/bin/          # checked-in local broker helper scripts (ensure/tunnel)
 install.sh           # client/local-llm installer (+ backup, key fetch, ./log)
 server/
   rust/              # Rust launcher, brokers, native GUI dialog (egui/wgpu), askpass, sudo shim
   files/             # askpass, launcher.md, /run + tmp-ram boot files
+  install-lib/       # sourced installer modules (remote, local broker, local llm, tmp)
   install-server.sh  # one-time setup (builds as you, sudo for root steps)
   install-llm-config.sh # install/sync config into the llm account on a host
   sync-local-config.sh  # post-pull config sync (+ llm repo snapshot) used by git hooks

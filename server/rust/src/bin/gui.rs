@@ -1,7 +1,7 @@
 //! Tiny native dialog used by the OpenCode brokers.
 //!
-//! Built on eframe/egui (winit + glow), so it doesn't depend on GTK/Qt runtime
-//! libraries. Uses Wayland or X11 depending on the session environment.
+//! Built on eframe/egui with the wgpu backend (winit, no GTK/Qt runtime
+//! dependency). Uses Wayland or X11 depending on the session environment.
 //!
 //! Usage:
 //!   opencode-gui approval --title TITLE --text TEXT

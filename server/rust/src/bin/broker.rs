@@ -14,7 +14,7 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -264,58 +264,6 @@ fn spawn_command(
     command.spawn()
 }
 
-fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    if let Some(title) = title {
-        popup_sway_window(title);
-    }
-    let stdout = child.stdout.take()?;
-    let stderr = child.stderr.take()?;
-    let out_thread = thread::spawn(move || {
-        let mut data = Vec::new();
-        let mut reader = stdout;
-        let _ = reader.read_to_end(&mut data);
-        data
-    });
-    let err_thread = thread::spawn(move || {
-        let mut data = Vec::new();
-        let mut reader = stderr;
-        let _ = reader.read_to_end(&mut data);
-        data
-    });
-    let start = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if start.elapsed() > Duration::from_secs(PROMPT_TIMEOUT) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    let stdout = out_thread.join().ok()?;
-    let stderr = err_thread.join().ok()?;
-    Some(Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
 fn prompt_gui(
     session: &Session,
     target: &str,
@@ -353,80 +301,12 @@ fn prompt_gui(
         }
     }
 
-    let tool = which("zenity")
-        .or_else(|| which("kdialog"))
-        .or_else(|| which("yad"))?;
-    let name = tool.file_name()?.to_string_lossy().to_string();
-    let wrapped = wrap_text_lines(&text, 100);
-    let argv: Vec<String> = if name == "zenity" {
-        vec![
-            "zenity".into(),
-            "--list".into(),
-            "--title".into(),
-            title.into(),
-            "--text".into(),
-            html_escape(&wrapped),
-            "--radiolist".into(),
-            "--column".into(),
-            "Select".into(),
-            "--column".into(),
-            "Action".into(),
-            "--print-column=2".into(),
-            "--hide-header".into(),
-            "--width=760".into(),
-            "--height=420".into(),
-            "--modal".into(),
-            "FALSE".into(),
-            "Approve once".into(),
-            "TRUE".into(),
-            "Deny".into(),
-            "FALSE".into(),
-            "Accept for 10 min".into(),
-        ]
-    } else if name == "kdialog" {
-        vec![
-            "kdialog".into(),
-            "--title".into(),
-            title.into(),
-            "--menu".into(),
-            text,
-            "approve".into(),
-            "Approve once".into(),
-            "deny".into(),
-            "Deny".into(),
-            "accept10".into(),
-            "Accept for 10 min".into(),
-        ]
-    } else {
-        vec![
-            "yad".into(),
-            "--list".into(),
-            format!("--title={title}"),
-            format!("--text={wrapped}"),
-            "--radiolist".into(),
-            "--column=Select".into(),
-            "--column=Action".into(),
-            "--print-column=2".into(),
-            "--hide-header".into(),
-            "--width=760".into(),
-            "--height=420".into(),
-            "--modal".into(),
-            "FALSE".into(),
-            "Approve once".into(),
-            "TRUE".into(),
-            "Deny".into(),
-            "FALSE".into(),
-            "Accept for 10 min".into(),
-        ]
-    };
+    let name = fallback_gui_name()?;
+    let argv = approval_tool_argv(&name, title, &text);
     let output = run_dialog(&argv, Some(title))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).to_lowercase();
-        if error.contains("cannot open display")
-            || error.contains("failed to open display")
-            || error.contains("gtk-warning")
-            || error.contains("wayland")
-        {
+        if is_display_error(&error) {
             session.log(&format!("GUI prompt unavailable: {}", error.trim()));
             return None;
         }
@@ -701,25 +581,6 @@ fn write_askpass_wrapper(path: &Path, info: &LauncherInfo) -> io::Result<()> {
     fs::write(path, script)?;
     chmod_path(path, 0o700)?;
     Ok(())
-}
-
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut _ as *mut libc::c_void,
-            &mut length,
-        )
-    };
-    if rc == 0 {
-        Ok(cred.uid)
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Session>) {

@@ -32,5 +32,5 @@ echo "chat completion:"
 curl -sS -m 120 -H "Authorization: Bearer $(cat "$KEY_FILE")" \
     -H 'Content-Type: application/json' \
     "$BASE/v1/chat/completions" \
-    -d '{"model":"gemma-4-12b-it-qat-q4_0","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_tokens":48,"temperature":0}' |
+    -d '{"model":"qwen4-precise","messages":[{"role":"user","content":"Reply with exactly: OK"}],"max_tokens":48,"temperature":0}' |
     sed 's/,"/,\n  "/g' | sed -n '1,40p'

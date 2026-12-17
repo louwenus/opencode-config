@@ -7,7 +7,7 @@
 // forward is supervised independently, so a failure on one port never takes
 // the other down.
 //
-// Defaults match remote/README.md:
+// Defaults match README.md and client/opencode/opencode.json:
 //   local  127.0.0.1:8080  ->  remote 127.0.0.1:8080  llama.cpp (provider)
 //   local  127.0.0.1:8888  ->  remote 127.0.0.1:8888  SearXNG   (web search)
 //   (the local ports match what opencode.json talks to — the static config

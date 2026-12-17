@@ -4,10 +4,12 @@ use std::env;
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -46,20 +48,6 @@ pub fn local_broker_sockets(user: &str) -> Vec<PathBuf> {
     ))]
 }
 
-pub fn local_broker_socket(user: &str) -> PathBuf {
-    local_broker_sockets(user)
-        .into_iter()
-        .find(|path| path.exists())
-        .unwrap_or_else(|| {
-            home_for(user)
-                .map(|home| {
-                    PathBuf::from(home)
-                        .join(".local/state/opencode/local-broker-remote.sock")
-                })
-                .unwrap_or_else(|| PathBuf::from("/tmp/opencode-local-broker.sock"))
-        })
-}
-
 pub fn local_broker_disabled() -> bool {
     matches!(
         env::var("OPENCODE_LOCAL_BROKER_DISABLED").as_deref(),
@@ -77,7 +65,6 @@ pub fn hostname() -> String {
         "unknown".to_string()
     }
 }
-
 
 /// Hard-wrap long text lines so dialogs don't become absurdly wide (which also
 /// pushes OK/Cancel buttons far away from the list content).
@@ -441,6 +428,215 @@ pub fn gui_binary() -> Option<PathBuf> {
         return Some(lib_path);
     }
     which("opencode-gui")
+}
+
+/// True when a graphical display is available for the dialog helpers.
+pub fn has_display() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// Run a dialog command, capturing stdout/stderr and killing it after
+/// PROMPT_TIMEOUT. Used by both brokers for the native and fallback dialogs.
+pub fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    if let Some(title) = title {
+        popup_sway_window(title);
+    }
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+    let out_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let mut reader = stdout;
+        let _ = reader.read_to_end(&mut data);
+        data
+    });
+    let err_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let mut reader = stderr;
+        let _ = reader.read_to_end(&mut data);
+        data
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if start.elapsed() > Duration::from_secs(PROMPT_TIMEOUT) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let stdout = out_thread.join().ok()?;
+    let stderr = err_thread.join().ok()?;
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Return the uid of the process on the other end of a Unix socket.
+pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut length,
+        )
+    };
+    if rc == 0 {
+        Ok(cred.uid)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Name of the first available GTK fallback dialog tool.
+pub fn fallback_gui_name() -> Option<String> {
+    let path = which("zenity")
+        .or_else(|| which("kdialog"))
+        .or_else(|| which("yad"))?;
+    Some(path.file_name()?.to_string_lossy().into_owned())
+}
+
+/// Build argv for the fallback approval dialog (zenity/kdialog/yad).
+pub fn approval_tool_argv(name: &str, title: &str, text: &str) -> Vec<String> {
+    let wrapped = wrap_text_lines(text, 100);
+    if name == "zenity" {
+        vec![
+            "zenity".into(),
+            "--list".into(),
+            "--title".into(),
+            title.into(),
+            "--text".into(),
+            html_escape(&wrapped),
+            "--radiolist".into(),
+            "--column".into(),
+            "Select".into(),
+            "--column".into(),
+            "Action".into(),
+            "--print-column=2".into(),
+            "--hide-header".into(),
+            "--width=760".into(),
+            "--height=420".into(),
+            "--modal".into(),
+            "FALSE".into(),
+            "Approve once".into(),
+            "TRUE".into(),
+            "Deny".into(),
+            "FALSE".into(),
+            "Accept for 10 min".into(),
+        ]
+    } else if name == "kdialog" {
+        vec![
+            "kdialog".into(),
+            "--title".into(),
+            title.into(),
+            "--menu".into(),
+            text.into(),
+            "approve".into(),
+            "Approve once".into(),
+            "deny".into(),
+            "Deny".into(),
+            "accept10".into(),
+            "Accept for 10 min".into(),
+        ]
+    } else {
+        vec![
+            "yad".into(),
+            "--list".into(),
+            format!("--title={title}"),
+            format!("--text={wrapped}"),
+            "--radiolist".into(),
+            "--column=Select".into(),
+            "--column=Action".into(),
+            "--print-column=2".into(),
+            "--hide-header".into(),
+            "--width=760".into(),
+            "--height=420".into(),
+            "--modal".into(),
+            "FALSE".into(),
+            "Approve once".into(),
+            "TRUE".into(),
+            "Deny".into(),
+            "FALSE".into(),
+            "Accept for 10 min".into(),
+        ]
+    }
+}
+
+/// Build argv for the fallback password dialog (zenity/kdialog/yad).
+pub fn password_tool_argv(name: &str, title: &str, prompt: &str) -> Vec<String> {
+    if name == "zenity" {
+        vec![
+            "zenity".into(),
+            "--password".into(),
+            "--title".into(),
+            title.into(),
+            "--text".into(),
+            prompt.into(),
+            "--modal".into(),
+        ]
+    } else if name == "kdialog" {
+        vec![
+            "kdialog".into(),
+            "--title".into(),
+            title.into(),
+            "--password".into(),
+            prompt.into(),
+        ]
+    } else {
+        vec![
+            "yad".into(),
+            "--entry".into(),
+            "--hide-text".into(),
+            format!("--title={title}"),
+            format!("--text={prompt}"),
+            "--modal".into(),
+        ]
+    }
+}
+
+/// Errors meaning a dialog tool could not open its display rather than the
+/// user closing/cancelling the dialog.
+pub fn is_display_error(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("cannot open display")
+        || error.contains("failed to open display")
+        || error.contains("gtk-warning")
+        || error.contains("wayland")
+}
+
+/// Strip the single trailing newline (and CR) added by dialog tools.
+pub fn trim_dialog_password(output: &str) -> String {
+    let mut password = output.to_string();
+    if password.ends_with('\n') {
+        password.pop();
+        if password.ends_with('\r') {
+            password.pop();
+        }
+    }
+    password
 }
 
 pub fn parse_gui_choice(answer: &str) -> String {

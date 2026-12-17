@@ -9,6 +9,7 @@
 # Usage:
 #   ./server/install-server.sh
 #   ./server/install-server.sh --configure-tmp
+#   ./server/install-server.sh --force-tmp   # configure tmp-ram even without swap
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -27,7 +28,7 @@ for arg in "$@"; do
     case "$arg" in
         --configure-tmp) CONFIGURE_TMP=1 ;;
         --force-tmp) CONFIGURE_TMP=1; FORCE_TMP=1 ;;
-        -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
         *) echo "unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
@@ -357,16 +358,12 @@ fi
 # --- copy your rustup default to llm -------------------------------------
 configure_llm_rustup
 
-# --- visual prompt tool --------------------------------------------------
-log "why: approve sudo requests visually when the launcher has a display"
+# --- visual prompt dialogs ------------------------------------------------
+log "why: approve sudo requests with the bundled native opencode-gui dialog"
 if have zenity || have kdialog || have yad; then
-    log "visual prompt tool already available"
-elif have pacman; then
-    run_root "install zenity for visual approval prompts" pacman -S --needed --noconfirm zenity
-elif have apt-get; then
-    run_root "install zenity for visual approval prompts" apt-get install -y zenity
+    log "native opencode-gui dialog installed; fallback dialog tool also available"
 else
-    log "WARNING: install zenity, kdialog or yad for visual approval prompts"
+    log "native opencode-gui dialog installed (no GTK/Qt or zenity fallback needed)"
 fi
 
 # --- optional RAM-backed /tmp -------------------------------------------

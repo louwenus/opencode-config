@@ -187,10 +187,6 @@ struct Reply {
     background: bool,
 }
 
-fn read_exact(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<()> {
-    reader.read_exact(buf)
-}
-
 fn main() {
     let launcher_file = env::var(ENV_FILE).unwrap_or_default();
     if launcher_file.is_empty() || !std::path::Path::new(&launcher_file).is_file() {
@@ -268,13 +264,13 @@ fn main() {
 
     loop {
         let mut head = [0u8; 5];
-        if let Err(error) = read_exact(&mut reader, &mut head) {
+        if let Err(error) = reader.read_exact(&mut head) {
             die(&format!("broker request failed: {error}"));
         }
         let kind = head[0];
         let size = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
         let mut data = vec![0u8; size];
-        if let Err(error) = read_exact(&mut reader, &mut data) {
+        if let Err(error) = reader.read_exact(&mut data) {
             die(&format!("broker request failed: {error}"));
         }
         match kind {

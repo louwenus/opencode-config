@@ -3,6 +3,6 @@ secrets/
 *.key
 *.pem
 *.env
-client/opencode/opencode/local.key
+client/opencode/local.key
 # install.sh run log
 /log

@@ -12,12 +12,10 @@ use opencode_llm::*;
 use serde::Serialize;
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -68,58 +66,6 @@ fn default_socket() -> PathBuf {
     default_state_dir().join("local-broker.sock")
 }
 
-fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    if let Some(title) = title {
-        popup_sway_window(title);
-    }
-    let stdout = child.stdout.take()?;
-    let stderr = child.stderr.take()?;
-    let out_thread = thread::spawn(move || {
-        let mut data = Vec::new();
-        let mut reader = stdout;
-        let _ = reader.read_to_end(&mut data);
-        data
-    });
-    let err_thread = thread::spawn(move || {
-        let mut data = Vec::new();
-        let mut reader = stderr;
-        let _ = reader.read_to_end(&mut data);
-        data
-    });
-    let start = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if start.elapsed() > Duration::from_secs(PROMPT_TIMEOUT) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    let stdout = out_thread.join().ok()?;
-    let stderr = err_thread.join().ok()?;
-    Some(Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
 fn prompt_text(request: &LocalApprovalRequest) -> String {
     let mut text = format!(
         "OpenCode (llm) on {} requests to run as {}:\n\n{}",
@@ -136,9 +82,7 @@ fn prompt_text(request: &LocalApprovalRequest) -> String {
 }
 
 fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<String> {
-    let has_display = env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-        || env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-    if !has_display {
+    if !has_display() {
         broker.log("local GUI unavailable: no DISPLAY/WAYLAND_DISPLAY on this machine");
         return Some("unavailable".to_string());
     }
@@ -167,76 +111,11 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
             }
         }
     }
-    let tool = which("zenity")
-        .or_else(|| which("kdialog"))
-        .or_else(|| which("yad"));
-    let Some(tool) = tool else {
+    let Some(name) = fallback_gui_name() else {
         broker.log("local GUI unavailable: install zenity, kdialog or yad");
         return Some("unavailable".to_string());
     };
-    let name = tool.file_name()?.to_string_lossy().to_string();
-    let text = wrap_text_lines(&raw_text, 100);
-    let argv: Vec<String> = if name == "zenity" {
-        vec![
-            "zenity".into(),
-            "--list".into(),
-            "--title".into(),
-            title.into(),
-            "--text".into(),
-            html_escape(&text),
-            "--radiolist".into(),
-            "--column".into(),
-            "Select".into(),
-            "--column".into(),
-            "Action".into(),
-            "--print-column=2".into(),
-            "--hide-header".into(),
-            "--width=760".into(),
-            "--height=420".into(),
-            "--modal".into(),
-            "FALSE".into(),
-            "Approve once".into(),
-            "TRUE".into(),
-            "Deny".into(),
-            "FALSE".into(),
-            "Accept for 10 min".into(),
-        ]
-    } else if name == "kdialog" {
-        vec![
-            "kdialog".into(),
-            "--title".into(),
-            title.into(),
-            "--menu".into(),
-            text,
-            "approve".into(),
-            "Approve once".into(),
-            "deny".into(),
-            "Deny".into(),
-            "accept10".into(),
-            "Accept for 10 min".into(),
-        ]
-    } else {
-        vec![
-            "yad".into(),
-            "--list".into(),
-            format!("--title={title}"),
-            format!("--text={text}"),
-            "--radiolist".into(),
-            "--column=Select".into(),
-            "--column=Action".into(),
-            "--print-column=2".into(),
-            "--hide-header".into(),
-            "--width=760".into(),
-            "--height=420".into(),
-            "--modal".into(),
-            "FALSE".into(),
-            "Approve once".into(),
-            "TRUE".into(),
-            "Deny".into(),
-            "FALSE".into(),
-            "Accept for 10 min".into(),
-        ]
-    };
+    let argv = approval_tool_argv(&name, title, &raw_text);
     let output = match run_dialog(&argv, Some(title)) {
         Some(output) => output,
         None => {
@@ -246,12 +125,7 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
     };
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).to_lowercase();
-        if error.contains("cannot open display")
-            || error.contains("failed to open display")
-            || error.contains("gtk-warning")
-            || error.contains("wayland")
-            || error.trim().is_empty()
-        {
+        if is_display_error(&error) || error.trim().is_empty() {
             broker.log(&format!(
                 "local GUI unavailable (status={}): {}",
                 output.status,
@@ -291,9 +165,7 @@ fn prompt_password_gui(
     broker: &LocalBroker,
     request: &LocalApprovalRequest,
 ) -> PasswordOutcome {
-    let has_display = env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-        || env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-    if !has_display {
+    if !has_display() {
         return PasswordOutcome::Unavailable(
             "no DISPLAY/WAYLAND_DISPLAY on this machine".to_string(),
         );
@@ -315,13 +187,7 @@ fn prompt_password_gui(
         ];
         if let Some(output) = run_dialog(&argv, Some(title)) {
             if output.status.success() {
-                let mut password = String::from_utf8_lossy(&output.stdout).into_owned();
-                if password.ends_with('\n') {
-                    password.pop();
-                    if password.ends_with('\r') {
-                        password.pop();
-                    }
-                }
+                let password = trim_dialog_password(&String::from_utf8_lossy(&output.stdout));
                 broker.log("askpass GUI(native) password captured");
                 return PasswordOutcome::Password(password);
             }
@@ -331,43 +197,12 @@ fn prompt_password_gui(
             }
         }
     }
-    let Some(tool) = which("zenity")
-        .or_else(|| which("kdialog"))
-        .or_else(|| which("yad"))
-    else {
+    let Some(name) = fallback_gui_name() else {
         return PasswordOutcome::Unavailable(
             "install zenity, kdialog or yad".to_string(),
         );
     };
-    let name = tool.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let argv: Vec<String> = if name == "zenity" {
-        vec![
-            "zenity".into(),
-            "--password".into(),
-            "--title".into(),
-            title.into(),
-            "--text".into(),
-            prompt,
-            "--modal".into(),
-        ]
-    } else if name == "kdialog" {
-        vec![
-            "kdialog".into(),
-            "--title".into(),
-            title.into(),
-            "--password".into(),
-            prompt,
-        ]
-    } else {
-        vec![
-            "yad".into(),
-            "--entry".into(),
-            "--hide-text".into(),
-            format!("--title={title}"),
-            format!("--text={prompt}"),
-            "--modal".into(),
-        ]
-    };
+    let argv = password_tool_argv(&name, title, &prompt);
     let Some(output) = run_dialog(&argv, Some(title)) else {
         broker.log("local password prompt timed out or could not start");
         return PasswordOutcome::Unavailable(
@@ -376,49 +211,20 @@ fn prompt_password_gui(
     };
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).to_lowercase();
-        if error.contains("cannot open display")
-            || error.contains("failed to open display")
-            || error.contains("gtk-warning")
-            || error.contains("wayland")
-        {
+        if is_display_error(&error) {
             broker.log(&format!("local password prompt unavailable: {}", error.trim()));
             return PasswordOutcome::Unavailable(error.trim().to_string());
         }
         broker.log(&format!("local password prompt cancelled: {}", error.trim()));
         return PasswordOutcome::Cancelled;
     }
-    let mut password = String::from_utf8_lossy(&output.stdout).into_owned();
-    if password.ends_with('\n') {
-        password.pop();
-        if password.ends_with('\r') {
-            password.pop();
-        }
-    }
+    let password = trim_dialog_password(&String::from_utf8_lossy(&output.stdout));
     PasswordOutcome::Password(password)
 }
 
 fn decide_password(broker: &LocalBroker, request: &LocalApprovalRequest) -> PasswordOutcome {
     let _guard = broker.prompt_lock.lock().unwrap();
     prompt_password_gui(broker, request)
-}
-
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut _ as *mut libc::c_void,
-            &mut length,
-        )
-    };
-    if rc == 0 {
-        Ok(cred.uid)
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 fn send_reply(stream: &mut UnixStream, reply: &Reply<'_>) {

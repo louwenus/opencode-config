@@ -24,12 +24,12 @@
 //   1. Log the detected mode (local vs remote) for diagnostics.
 //   2. Ensure the bearer key exists at ~/.config/opencode/local.key:
 //      a. already present            -> use it
-//      b. repo copy present          -> copy from ~/remote/secrets/local.key
+//      b. repo copy present          -> copy from <repo>/secrets/local.key
 //      c. otherwise                  -> scp from deserts.mwaaa.fr (timeout,
 //         errors ignored — a missing key only causes 401s, never a crash).
-//      Note: the config's {file:} substitution happens at parse time, so a
-//      key fetched here is picked up from the NEXT startup onward;
-//      install.sh fetches it up front so the first run already works.
+//      Note: OpenCode's config watcher re-reads opencode.json when the key
+//      file appears, so a key fetched here is used within the same run;
+//      install.sh still fetches it up front so the first run already works.
 //   3. Warn (never crash) when the key is missing.
 //
 // Everything is best-effort: any failure is logged and OpenCode continues.
@@ -41,7 +41,6 @@ import { dirname, join } from "node:path"
 
 const LOCAL_HOST = "deserts.mwaaa.fr"
 const KEY_PATH = join(homedir(), ".config", "opencode", "local.key")
-const REPO_KEY_PATH = join(homedir(), "llm", "remote", "secrets", "local.key")
 const SCP_SOURCE = "deserts.mwaaa.fr:.config/opencode/local.key"
 const SCP_TIMEOUT_MS = 20_000
 
@@ -69,6 +68,17 @@ async function scpKey(): Promise<boolean> {
   })
 }
 
+function repoKeyPaths(): string[] {
+  const paths: string[] = []
+  try {
+    const marker = readFileSync(join(homedir(), ".config", "opencode", "repo.path"), "utf8").trim()
+    if (marker) paths.push(join(marker, "secrets", "local.key"))
+  } catch {}
+  paths.push(join(homedir(), "remote", "secrets", "local.key"))
+  paths.push("/home/llm/remote/secrets/local.key")
+  return paths
+}
+
 // Returns the bearer key, or null if it could not be obtained.
 async function ensureKey(): Promise<string | null> {
   const existing = readKeyFile(KEY_PATH)
@@ -81,13 +91,14 @@ async function ensureKey(): Promise<string | null> {
     return null
   }
 
-  if (existsSync(REPO_KEY_PATH)) {
+  for (const repoKeyPath of repoKeyPaths()) {
+    if (!existsSync(repoKeyPath)) continue
     try {
-      copyFileSync(REPO_KEY_PATH, KEY_PATH)
+      copyFileSync(repoKeyPath, KEY_PATH)
       chmodSync(KEY_PATH, 0o600)
       const copied = readKeyFile(KEY_PATH)
       if (copied) {
-        console.log(`[host-setup] bearer key copied from ${REPO_KEY_PATH}`)
+        console.log(`[host-setup] bearer key copied from ${repoKeyPath}`)
         return copied
       }
     } catch (err) {
