@@ -279,6 +279,11 @@ export const LlmTunnelPlugin = {
         "-N",
         "-T",
         "-o", "BatchMode=yes",
+        // Never attach to a shared ControlMaster socket: its lifetime is
+        // independent of this plugin, so the ssh child can exit 0 while the
+        // forward silently dies later with no process left to supervise.
+        "-o", "ControlMaster=no",
+        "-o", "ControlPath=none",
         "-o", "ExitOnForwardFailure=yes",
         "-o", `ServerAliveInterval=${cfg.serverAliveIntervalSec}`,
         "-o", `ServerAliveCountMax=${cfg.serverAliveCountMax}`,
@@ -292,7 +297,10 @@ export const LlmTunnelPlugin = {
       const schedule = (delay: number) => {
         if (stopping) return
         if (timer) clearTimeout(timer)
-        timer = setTimeout(start, delay)
+        timer = setTimeout(() => {
+          timer = null
+          void start().catch((err) => log(cfg, `${name}: start failed: ${String(err)}`))
+        }, delay)
         timer.unref?.()
       }
 
@@ -401,7 +409,11 @@ export const LlmTunnelPlugin = {
       const check = async () => {
         if (stopping) return
         if (!child) {
-          if (!timer) schedule(0)
+          if (timer) return
+          // A healthy forward owned by something else (or a leftover session)
+          // needs no ssh child; if it disappears, reconnect on the next tick.
+          if (await probePort(localPort, probePath)) return
+          schedule(0)
           return
         }
         if (await probePort(localPort, probePath)) {
