@@ -228,11 +228,32 @@ Optional flags:
 ```
 
 When `/tmp` is not tmpfs, the interactive installer proposes making it
-RAM-backed with disk spill. If no zram/swap exists, it now also offers to
-create and enable a swapfile (`/swapfile`, default 4 GiB, overridable with
-`OPENCODE_SWAPFILE_SIZE=4G`), adds it to `/etc/fstab`, and only then enables
-the tmp-ram boot service (next boot; `/var/tmp/tmp-shadow` holds the disk
-shadow).
+RAM-backed with disk spill, and asks separately whether to set up:
+
+- **zram swap** (compressed RAM, default 4 GiB, zstd, priority 100; override
+  with `OPENCODE_ZRAM_SIZE=4G`) via the OpenRC `zram` service or systemd
+  `zram-swap.service`;
+- **disk swapfile** `/swapfile` (default 4 GiB, priority 10), then prompts for
+  the size (e.g. `4G` or `2048M`, empty accepts the default; env default
+  `OPENCODE_SWAPFILE_SIZE`), checks free disk space, creates it with
+  `fallocate`/`dd`, runs `mkswap`/`swapon --priority 10`, and adds
+  `/swapfile none swap defaults,pri=10 0 0` to `/etc/fstab`.
+
+Both are started immediately and enabled at boot; only after a spill target
+exists does it enable the tmp-ram boot service (next boot; `/var/tmp/tmp-shadow`
+holds the shadow of the pre-boot on-disk `/tmp`).
+
+### How tmpfs spill works (and what the shadow is)
+
+`/tmp` as tmpfs lives in RAM; its pages are anonymous memory. Under pressure
+the kernel swaps them out to swap devices in priority order: first to **zram**
+(compressed pages, still in RAM, priority 100), then to the on-disk
+**/swapfile** (priority 10). Reads fault the pages back transparently. tmpfs
+cannot spill to a directory: `/var/tmp/tmp-shadow` is only a bind mount of the
+old on-disk `/tmp` made before tmpfs was mounted, preserving files that existed
+before boot; new writes to tmpfs are **not** copied or spilled there. If you
+want `/tmp` itself on disk, do not mount tmpfs (a disk directory is not a swap
+target for tmpfs).
 
 On a client machine the local setup mirrors the on-server setup by default:
 `install.sh` creates/updates the local `llm` user and group, installs its

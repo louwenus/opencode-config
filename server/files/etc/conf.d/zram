@@ -1,0 +1,5 @@
+# zram compressed swap
+ZRAM_SIZE="4G"
+ZRAM_ALGORITHM="zstd"
+ZRAM_PRIORITY="100"
+ZRAM_DEVICE="/dev/zram0"

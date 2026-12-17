@@ -1,0 +1,52 @@
+#!/usr/bin/openrc-run
+# Compressed RAM swap (zram). Configuration lives in /etc/conf.d/zram.
+#
+# Note: writing to /sys/block/zramN/reset removes a dynamically created device
+# on this kernel, and a plain `modprobe zram` will not bring it back. So every
+# start tears the module down and recreates a fresh /dev/zram0.
+
+: "${ZRAM_SIZE:=4G}"
+: "${ZRAM_ALGORITHM:=zstd}"
+: "${ZRAM_PRIORITY:=100}"
+: "${ZRAM_DEVICE:=/dev/zram0}"
+
+description="zram compressed swap device"
+
+depend() {
+    after devfs
+    before swap
+}
+
+start() {
+    ebegin "Starting zram swap on ${ZRAM_DEVICE}"
+    # Drop any previous instance so we always get a clean device.
+    if swapon --show=NAME --noheadings 2>/dev/null | grep -qx "${ZRAM_DEVICE}"; then
+        swapoff "${ZRAM_DEVICE}" >/dev/null 2>&1 || true
+    fi
+    modprobe -r zram >/dev/null 2>&1 || true
+    modprobe zram num_devices=1 >/dev/null 2>&1 || modprobe zram >/dev/null 2>&1 || true
+    if [ ! -e "${ZRAM_DEVICE}" ]; then
+        eend 1 "cannot create ${ZRAM_DEVICE}"
+        return 1
+    fi
+    if ! zramctl --algorithm "${ZRAM_ALGORITHM}" --size "${ZRAM_SIZE}" "${ZRAM_DEVICE}"; then
+        eend 1 "cannot configure ${ZRAM_DEVICE}"
+        return 1
+    fi
+    if ! mkswap "${ZRAM_DEVICE}" >/dev/null 2>&1; then
+        eend 1 "mkswap failed on ${ZRAM_DEVICE}"
+        return 1
+    fi
+    if ! swapon --priority "${ZRAM_PRIORITY}" "${ZRAM_DEVICE}"; then
+        eend 1 "swapon failed on ${ZRAM_DEVICE}"
+        return 1
+    fi
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping zram swap on ${ZRAM_DEVICE}"
+    swapoff "${ZRAM_DEVICE}" >/dev/null 2>&1 || true
+    modprobe -r zram >/dev/null 2>&1 || true
+    eend 0
+}

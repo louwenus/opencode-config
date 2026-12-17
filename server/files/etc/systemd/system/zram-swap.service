@@ -1,0 +1,15 @@
+[Unit]
+Description=Compressed RAM swap (zram)
+DefaultDependencies=no
+After=local-fs.target
+Before=swap.target tmp-ram.service
+Requires=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/opencode/zram-start.sh
+ExecStop=/usr/local/lib/opencode/zram-stop.sh
+
+[Install]
+WantedBy=swap.target

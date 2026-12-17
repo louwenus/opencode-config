@@ -134,6 +134,14 @@ ask_yes() {
     case "$reply" in [yY]|[yY][eE][sS]) return 0 ;; *) return 1 ;; esac
 }
 
+ask_yes_default() {
+    local prompt="$1"
+    [ -t 0 ] || return 1
+    local reply
+    read -r -p "$prompt [Y/n] " reply || reply=""
+    case "$reply" in ""|[yY]|[yY][eE][sS]) return 0 ;; *) return 1 ;; esac
+}
+
 install_pkg() {
     local why="$1"; shift
     if have pacman; then
@@ -926,66 +934,165 @@ if [ "$ON_SERVER" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ -x "$SCRIPT_DIR/server/sy
 fi
 
 # --- 8. optional RAM-backed /tmp ----------------------------------------
-has_swap_or_zram() {
-    if [ -n "$(swapon --show --noheadings 2>/dev/null)" ]; then
-        return 0
+has_any_swap() {
+    [ -n "$(swapon --show --noheadings 2>/dev/null)" ]
+}
+
+has_zram_active() {
+    swapon --show=NAME --noheadings 2>/dev/null | grep -qE '^/dev/zram[0-9]+'
+}
+
+has_swapfile_active() {
+    swapon --show=NAME --noheadings 2>/dev/null | grep -qx '/swapfile'
+}
+
+valid_swap_size() {
+    [[ "${1:-}" =~ ^[1-9][0-9]*[MG]$ ]]
+}
+
+create_zram() {
+    local size="$1"
+    if ! valid_swap_size "$size"; then
+        warn "invalid zram size '$size' (use e.g. 4G or 2048M)"
+        return 1
     fi
-    local z
-    for z in /sys/block/zram*/disksize; do
-        [ -e "$z" ] || continue
-        [ "$(cat "$z" 2>/dev/null || echo 0)" -gt 0 ] && return 0
-    done
-    return 1
+    local init_repo="$SCRIPT_DIR/server/files"
+    local conf_tmp
+    conf_tmp="$(mktemp)"
+    cat >"$conf_tmp" <<EOF
+# zram compressed swap (managed by opencode-config)
+ZRAM_SIZE="$size"
+ZRAM_ALGORITHM="zstd"
+ZRAM_PRIORITY="100"
+ZRAM_DEVICE="/dev/zram0"
+EOF
+    run_root "create /etc/conf.d directory" install -d -m 0755 /etc/conf.d
+    run_root "install zram config" install -m 0644 -o root -g root "$conf_tmp" /etc/conf.d/zram
+    rm -f "$conf_tmp"
+
+    if [ -d /run/systemd/system ]; then
+        run_root "install zram helper scripts" install -d -m 0755 /usr/local/lib/opencode
+        run_root "install zram start script" install -m 0755 "$init_repo/usr/local/lib/opencode/zram-start.sh" /usr/local/lib/opencode/zram-start.sh
+        run_root "install zram stop script" install -m 0755 "$init_repo/usr/local/lib/opencode/zram-stop.sh" /usr/local/lib/opencode/zram-stop.sh
+        run_root "install zram systemd unit" install -m 0644 "$init_repo/etc/systemd/system/zram-swap.service" /etc/systemd/system/zram-swap.service
+        run_root "reload systemd" systemctl daemon-reload
+        if ! run_root "enable zram-swap at boot" systemctl enable zram-swap.service; then
+            warn "could not enable zram-swap.service"
+        fi
+        if run_root "start zram-swap now" systemctl start zram-swap.service; then
+            log "zram swap configured (${size}, zstd) and started via zram-swap.service"
+        else
+            warn "could not start zram-swap.service now; it is configured for next boot"
+        fi
+    elif have rc-service; then
+        run_root "install zram OpenRC service" install -m 0755 "$init_repo/etc/init.d/zram" /etc/init.d/zram
+        if ! run_root "enable zram at boot" rc-update add zram boot; then
+            warn "could not add zram to the boot runlevel"
+        fi
+        if run_root "start zram now" rc-service zram start; then
+            log "zram swap configured (${size}, zstd) and started via rc-service zram"
+        else
+            warn "could not start zram now; it is configured for next boot"
+        fi
+    else
+        warn "unknown init system; zram was not configured"
+        return 1
+    fi
+    has_zram_active
 }
 
 create_swapfile() {
-    local size="${OPENCODE_SWAPFILE_SIZE:-4G}"
-    local mb=4096
+    local size="${1:-${OPENCODE_SWAPFILE_SIZE:-4G}}"
+    if ! valid_swap_size "$size"; then
+        warn "invalid swapfile size '$size' (use e.g. 4G or 2048M)"
+        return 1
+    fi
+    local mb
     if [[ "$size" =~ ^([0-9]+)G$ ]]; then
         mb=$((BASH_REMATCH[1] * 1024))
-    elif [[ "$size" =~ ^([0-9]+)M$ ]]; then
-        mb=${BASH_REMATCH[1]}
     else
-        warn "invalid OPENCODE_SWAPFILE_SIZE='$size' (use e.g. 4G or 2048M)"
-        return 1
+        mb=${size%M}
     fi
     if [ -e /swapfile ]; then
         warn "/swapfile already exists but is not an active swap device; refusing to overwrite it"
         return 1
     fi
+    local avail_kb needed_kb
+    avail_kb="$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4}')"
+    needed_kb=$((mb * 1024))
+    if [ -n "${avail_kb:-}" ] && [ "$avail_kb" -lt $((needed_kb + 524288)) ]; then
+        warn "not enough free space on / for a ${size} swapfile (keep at least 512 MiB headroom)"
+        return 1
+    fi
     log "creating a ${size} swapfile at /swapfile for tmpfs spill"
     if ! run_root "allocate ${size} swapfile" fallocate -l "$size" /swapfile 2>/dev/null; then
         if ! run_root "allocate ${size} swapfile with dd" dd if=/dev/zero of=/swapfile bs=1M count="$mb" status=none; then
+            run_root "remove incomplete /swapfile" rm -f /swapfile 2>/dev/null || true
             warn "could not allocate /swapfile"
             return 1
         fi
     fi
     if ! run_root "set swapfile permissions" chmod 600 /swapfile ||
         ! run_root "format swapfile" mkswap /swapfile ||
-        ! run_root "enable swapfile" swapon /swapfile; then
+        ! run_root "enable swapfile" swapon --priority 10 /swapfile; then
         warn "could not activate /swapfile"
         return 1
     fi
     run_root "persist /swapfile in /etc/fstab" sh -c \
-        'grep -qE "^/swapfile[[:space:]]" /etc/fstab || printf "/swapfile none swap defaults 0 0\n" >> /etc/fstab'
-    log "created and enabled /swapfile (${size}); it is also listed in /etc/fstab"
+        'grep -qE "^/swapfile[[:space:]]" /etc/fstab || printf "/swapfile none swap defaults,pri=10 0 0\n" >> /etc/fstab'
+    log "created and enabled /swapfile (${size}, priority 10); it is also listed in /etc/fstab"
     return 0
 }
 
-propose_swapfile() {
-    if has_swap_or_zram; then
+prompt_swapfile_size() {
+    local default="${OPENCODE_SWAPFILE_SIZE:-4G}"
+    if ! valid_swap_size "$default"; then
+        default="4G"
+    fi
+    if [ ! -t 0 ]; then
+        printf '%s\n' "$default"
         return 0
     fi
-    local size="${OPENCODE_SWAPFILE_SIZE:-4G}"
-    warn "no zram/swap is configured; tmpfs /tmp cannot spill under pressure"
-    if [ ! -t 0 ]; then
-        warn "create a swapfile or zram, then rerun ./install.sh --configure-tmp"
-        return 1
+    local reply
+    while :; do
+        if ! read -r -p "Swapfile size (e.g. 4G or 2048M) [$default]: " reply; then
+            printf '%s\n' "$default"
+            return 0
+        fi
+        [ -n "$reply" ] || reply="$default"
+        if valid_swap_size "$reply"; then
+            printf '%s\n' "$reply"
+            return 0
+        fi
+        warn "invalid swapfile size '$reply' (use a number followed by G or M)"
+    done
+}
+
+setup_swap_devices() {
+    local zram_size="${OPENCODE_ZRAM_SIZE:-4G}"
+    if has_zram_active; then
+        log "zram swap is already active"
+    elif [ -t 0 ]; then
+        if ask_yes_default "Create compressed zram swap (${zram_size}, zstd, priority 100)?"; then
+            create_zram "$zram_size" || warn "zram setup failed"
+        fi
+    else
+        warn "no zram swap active; skipping zram prompt (non-interactive)"
     fi
-    if ! ask_yes "Create a ${size} swapfile at /swapfile and enable it now?"; then
-        return 1
+
+    if has_swapfile_active; then
+        log "/swapfile is already active swap"
+    elif [ -t 0 ]; then
+        if ask_yes_default "Create and enable a disk swapfile at /swapfile (fallback after zram)?"; then
+            local swap_size
+            swap_size="$(prompt_swapfile_size)"
+            create_swapfile "$swap_size" || warn "swapfile setup failed"
+        fi
+    else
+        warn "no /swapfile swap active; skipping swapfile prompt (non-interactive)"
     fi
-    create_swapfile
+
+    has_any_swap
 }
 
 configure_tmp_ram() {
@@ -993,20 +1100,14 @@ configure_tmp_ram() {
     fstype="$(findmnt -n -o FSTYPE /tmp 2>/dev/null || true)"
     if [ "$fstype" = "tmpfs" ]; then
         log "/tmp is already RAM-backed (tmpfs)"
-        if ! has_swap_or_zram; then
-            if [ -t 0 ] && ask_yes "No zram/swap is configured. Create a swapfile at /swapfile for tmpfs spill?"; then
-                create_swapfile || warn "swapfile setup failed; /tmp stays tmpfs without a spill target"
-            else
-                warn "no zram/swap is configured; tmpfs /tmp cannot spill under pressure"
-            fi
+        if ! setup_swap_devices; then
+            warn "no zram/swap is configured; tmpfs /tmp cannot spill under pressure"
         fi
         return 0
     fi
-    if ! has_swap_or_zram; then
-        if ! propose_swapfile; then
-            warn "refusing to make /tmp tmpfs without a spill target (zram/swap)"
-            return 0
-        fi
+    if ! setup_swap_devices; then
+        warn "refusing to make /tmp tmpfs without a spill target (zram/swap)"
+        return 0
     fi
     init_repo="$SCRIPT_DIR/server/files"
     if [ -d /run/systemd/system ]; then
