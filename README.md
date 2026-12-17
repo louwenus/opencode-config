@@ -238,10 +238,13 @@ RAM-backed with disk spill, and asks separately whether to set up:
   `OPENCODE_SWAPFILE_SIZE`), checks free disk space, creates it with
   `fallocate`/`dd`, runs `mkswap`/`swapon --priority 10`, and adds
   `/swapfile none swap defaults,pri=10 0 0` to `/etc/fstab`. On **btrfs** root
-  it first creates an empty file, applies `chattr +C` (NOCOW) before
-  allocating, then allocates/formats/enables — btrfs refuses swapfiles with
-  COW/compression extents. An existing inactive `/swapfile` (e.g. from a
-  failed attempt) is offered to be removed and recreated.
+  it first creates an empty file, clears any btrfs compression property
+  (`btrfs property set /swapfile compression none`, then `""` as fallback) and
+  `chattr -c`, applies `chattr +C` (NOCOW) before allocating, then
+  allocates/formats/enables — btrfs refuses swapfiles with COW/compression
+  extents and `chattr +C` fails if compression is still enabled. An existing
+  inactive `/swapfile` (e.g. from a failed attempt) is offered to be removed
+  and recreated.
 
 Both are started immediately and enabled at boot; only after a spill target
 exists does it enable the tmp-ram boot service (next boot; `/var/tmp/tmp-shadow`

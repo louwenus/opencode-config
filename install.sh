@@ -1039,14 +1039,30 @@ create_swapfile() {
     local fstype
     fstype="$(findmnt -n -o FSTYPE -T / 2>/dev/null || true)"
     if [ "$fstype" = "btrfs" ]; then
-        log "btrfs detected: creating /swapfile with NOCOW (chattr +C) before allocating"
+        log "btrfs detected: clearing compression and setting NOCOW (chattr +C) before allocating"
         if ! run_root "create empty swapfile" touch /swapfile; then
             warn "could not create /swapfile"
             return 1
         fi
+        if have btrfs; then
+            # A compression property (explicit or inherited) makes chattr +C
+            # fail with EOPNOTSUPP; clear it on the empty file first.
+            if ! run_root "disable compression on /swapfile" \
+                btrfs property set /swapfile compression none 2>/dev/null; then
+                if ! run_root "clear compression property on /swapfile" \
+                    btrfs property set /swapfile compression "" 2>/dev/null; then
+                    run_root "remove failed /swapfile" rm -f /swapfile 2>/dev/null || true
+                    warn "could not clear btrfs compression property on /swapfile (install btrfs-progs)"
+                    return 1
+                fi
+            fi
+        else
+            warn "btrfs command not found; cannot clear compression property before chattr +C"
+        fi
+        run_root "clear compression flag on /swapfile" chattr -c /swapfile 2>/dev/null || true
         if ! run_root "disable COW on /swapfile (required for btrfs swapfiles)" chattr +C /swapfile; then
             run_root "remove failed /swapfile" rm -f /swapfile 2>/dev/null || true
-            warn "chattr +C failed on /swapfile; btrfs swapfiles require NOCOW (install e2fsprogs/chattr)"
+            warn "chattr +C failed on /swapfile; btrfs swapfiles require no compression + NOCOW (install e2fsprogs/chattr and btrfs-progs)"
             return 1
         fi
     fi
