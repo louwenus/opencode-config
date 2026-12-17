@@ -414,6 +414,46 @@ pub fn chmod_path(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// Locate our own native dialog helper (eframe/egui; Wayland/X11, no GTK).
+pub fn gui_binary() -> Option<PathBuf> {
+    if let Some(value) = env::var_os("OPENCODE_GUI_BIN") {
+        let path = PathBuf::from(value);
+        if is_executable_file(&path) {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("opencode-gui");
+            if is_executable_file(&sibling) {
+                return Some(sibling);
+            }
+        }
+    }
+    let lib_path = PathBuf::from(LIB).join("opencode-gui");
+    if is_executable_file(&lib_path) {
+        return Some(lib_path);
+    }
+    which("opencode-gui")
+}
+
+pub fn parse_gui_choice(answer: &str) -> String {
+    let normalized = answer.trim().to_lowercase();
+    if normalized == "approve once" || normalized == "approve" || normalized == "ok" {
+        "approve".to_string()
+    } else if normalized == "accept for 10 min" || normalized == "accept10" {
+        "accept10".to_string()
+    } else {
+        "deny".to_string()
+    }
+}
+
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {

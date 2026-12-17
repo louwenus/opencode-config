@@ -157,7 +157,7 @@ build_rust() {
     else
         CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --manifest-path "$RUST/Cargo.toml"
     fi
-    for binary in opencode-launcher opencode-broker opencode-local-broker opencode-askpass-client opencode-run opencode-sudo; do
+    for binary in opencode-launcher opencode-broker opencode-local-broker opencode-gui opencode-askpass-client opencode-run opencode-sudo; do
         if [ ! -x "$BIN_DIR/$binary" ]; then
             log "ERROR: build did not produce $binary"
             exit 1
@@ -228,12 +228,13 @@ else
 fi
 
 # --- build as the invoking user, install with sudo -----------------------
-log "why: the launcher, distant broker, local broker, askpass client, run helper and sudo shim are Rust programs"
+log "why: the launcher, distant broker, local broker, native GUI dialog, askpass client, run helper and sudo shim are Rust programs"
 build_rust
 
 install_file "$BIN_DIR/opencode-launcher" /usr/local/bin/opencode 0755 root root
 install_file "$BIN_DIR/opencode-broker" /usr/local/lib/opencode/broker 0755 root root
 install_file "$BIN_DIR/opencode-local-broker" /usr/local/lib/opencode/local-broker 0755 root root
+install_file "$BIN_DIR/opencode-gui" /usr/local/lib/opencode/opencode-gui 0755 root root
 install_file "$BIN_DIR/opencode-askpass-client" /usr/local/lib/opencode/askpass-client 0755 root root
 install_file "$BIN_DIR/opencode-run" /usr/local/lib/opencode/run-opencode 0755 root root
 install_file "$BIN_DIR/opencode-sudo" /usr/local/lib/opencode/bin/sudo 0755 root root

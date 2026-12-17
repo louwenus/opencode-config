@@ -322,10 +322,6 @@ fn prompt_gui(
     command: &str,
     extra: Option<&str>,
 ) -> Option<String> {
-    let tool = which("zenity")
-        .or_else(|| which("kdialog"))
-        .or_else(|| which("yad"))?;
-    let name = tool.file_name()?.to_string_lossy().to_string();
     let mut text = format!("OpenCode (llm) requests to run as {target}:\n\n{command}");
     if let Some(extra) = extra {
         text.push_str(&format!("\n\n{extra}"));
@@ -333,6 +329,34 @@ fn prompt_gui(
     text.push_str(&format!("\n\nlauncher: {}", session.info.user));
 
     let title = "OpenCode sudo request";
+    if let Some(gui) = gui_binary() {
+        let argv = vec![
+            gui.to_string_lossy().into_owned(),
+            "approval".to_string(),
+            "--title".to_string(),
+            title.to_string(),
+            "--text".to_string(),
+            text.clone(),
+        ];
+        if let Some(output) = run_dialog(&argv, Some(title)) {
+            if output.status.success() {
+                let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                session.log(&format!("GUI(native) prompt answer={answer:?}"));
+                return Some(parse_gui_choice(&answer));
+            }
+            if output.status.code() != Some(2) {
+                session.log(&format!(
+                    "native GUI prompt failed status={}; falling back",
+                    output.status
+                ));
+            }
+        }
+    }
+
+    let tool = which("zenity")
+        .or_else(|| which("kdialog"))
+        .or_else(|| which("yad"))?;
+    let name = tool.file_name()?.to_string_lossy().to_string();
     let wrapped = wrap_text_lines(&text, 100);
     let argv: Vec<String> = if name == "zenity" {
         vec![
@@ -410,14 +434,7 @@ fn prompt_gui(
     }
     let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
     session.log(&format!("GUI prompt answer={answer:?}"));
-    let normalized = answer.to_lowercase();
-    if normalized == "approve once" || normalized == "approve" || normalized == "ok" {
-        Some("approve".to_string())
-    } else if normalized == "accept for 10 min" || normalized == "accept10" {
-        Some("accept10".to_string())
-    } else {
-        Some("deny".to_string())
-    }
+    Some(parse_gui_choice(&answer))
 }
 
 fn prompt_tty(

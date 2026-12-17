@@ -142,6 +142,31 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
         broker.log("local GUI unavailable: no DISPLAY/WAYLAND_DISPLAY on this machine");
         return Some("unavailable".to_string());
     }
+    let title = "OpenCode sudo request (local)";
+    let raw_text = prompt_text(request);
+    if let Some(gui) = gui_binary() {
+        let argv = vec![
+            gui.to_string_lossy().into_owned(),
+            "approval".to_string(),
+            "--title".to_string(),
+            title.to_string(),
+            "--text".to_string(),
+            raw_text.clone(),
+        ];
+        if let Some(output) = run_dialog(&argv, Some(title)) {
+            if output.status.success() {
+                let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                broker.log(&format!("GUI(native) prompt answer={answer:?}"));
+                return Some(parse_gui_choice(&answer));
+            }
+            if output.status.code() != Some(2) {
+                broker.log(&format!(
+                    "native GUI prompt failed status={}; falling back",
+                    output.status
+                ));
+            }
+        }
+    }
     let tool = which("zenity")
         .or_else(|| which("kdialog"))
         .or_else(|| which("yad"));
@@ -150,8 +175,7 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
         return Some("unavailable".to_string());
     };
     let name = tool.file_name()?.to_string_lossy().to_string();
-    let title = "OpenCode sudo request (local)";
-    let text = wrap_text_lines(&prompt_text(request), 100);
+    let text = wrap_text_lines(&raw_text, 100);
     let argv: Vec<String> = if name == "zenity" {
         vec![
             "zenity".into(),
@@ -240,14 +264,7 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
     }
     let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
     broker.log(&format!("GUI prompt answer={answer:?}"));
-    let normalized = answer.to_lowercase();
-    if normalized == "approve once" || normalized == "approve" || normalized == "ok" {
-        Some("approve".to_string())
-    } else if normalized == "accept for 10 min" || normalized == "accept10" {
-        Some("accept10".to_string())
-    } else {
-        Some("deny".to_string())
-    }
+    Some(parse_gui_choice(&answer))
 }
 
 fn decide(broker: &LocalBroker, request: &LocalApprovalRequest) -> String {
@@ -281,6 +298,39 @@ fn prompt_password_gui(
             "no DISPLAY/WAYLAND_DISPLAY on this machine".to_string(),
         );
     }
+    let prompt = request
+        .prompt
+        .clone()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "Password:".to_string());
+    let title = "sudo authentication (local)";
+    if let Some(gui) = gui_binary() {
+        let argv = vec![
+            gui.to_string_lossy().into_owned(),
+            "password".to_string(),
+            "--title".to_string(),
+            title.to_string(),
+            "--prompt".to_string(),
+            prompt.clone(),
+        ];
+        if let Some(output) = run_dialog(&argv, Some(title)) {
+            if output.status.success() {
+                let mut password = String::from_utf8_lossy(&output.stdout).into_owned();
+                if password.ends_with('\n') {
+                    password.pop();
+                    if password.ends_with('\r') {
+                        password.pop();
+                    }
+                }
+                broker.log("askpass GUI(native) password captured");
+                return PasswordOutcome::Password(password);
+            }
+            if output.status.code() == Some(1) {
+                broker.log("askpass GUI(native) cancelled");
+                return PasswordOutcome::Cancelled;
+            }
+        }
+    }
     let Some(tool) = which("zenity")
         .or_else(|| which("kdialog"))
         .or_else(|| which("yad"))
@@ -290,12 +340,6 @@ fn prompt_password_gui(
         );
     };
     let name = tool.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let prompt = request
-        .prompt
-        .clone()
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| "Password:".to_string());
-    let title = "sudo authentication (local)";
     let argv: Vec<String> = if name == "zenity" {
         vec![
             "zenity".into(),

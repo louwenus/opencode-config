@@ -24,6 +24,7 @@ If you have no rustup default at all, nightly is used for both.
 | `/usr/local/bin/opencode` | Rust wrapper: human → `llm`; `llm` → real binary |
 | `/usr/local/lib/opencode/broker` | Rust per-session approval broker, runs as the launcher |
 | `/usr/local/lib/opencode/local-broker` | Rust local approval broker (for clients; copied/built there) |
+| `/usr/local/lib/opencode/opencode-gui` | native approval/password dialog (eframe/egui on wgpu, Wayland/X11; no GTK) |
 | `/usr/local/lib/opencode/askpass-client` | forwards sudo password prompts to the local broker |
 | `/usr/local/lib/opencode/bin/sudo` | Rust `sudo` shim for the `llm` agent |
 | `/usr/local/lib/opencode/run-opencode` | Rust helper: switches to `llm`, sets launcher env |

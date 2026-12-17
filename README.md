@@ -122,12 +122,17 @@ separate and unchanged. The agent instructions are installed as
 
 The per-session (distant) broker on the server forwards approval requests to a
 **local broker on the machine where the human launched `opencode`** whenever
-one is reachable. The local broker shows a native `zenity`/`kdialog`/`yad`
-dialog on the launcher's own display, so `ssh -X` is no longer needed for
-approvals. Locally, the same mechanism backs the mirrored `llm` account: the
-per-session broker finds the human's local broker socket and shows the
-graphical approval dialog on the client desktop; if the daemon is not running,
-the per-session broker itself falls back to the launcher's local display.
+one is reachable. The local broker shows a native dialog on the launcher's own
+display, so `ssh -X` is no longer needed for approvals. The dialog is the
+repo's own `opencode-gui` Rust helper built with **eframe/egui on wgpu**
+(Wayland/X11 + Vulkan/OpenGL; no GTK/Qt runtime dependency). If it is
+unavailable it still falls back to `zenity`/`kdialog`/`yad`. Locally, the same
+mechanism backs the mirrored `llm` account: the per-session broker finds the
+human's local broker socket and shows the graphical approval dialog on the
+client desktop; if the daemon is not running, the per-session broker itself
+falls back to the launcher's local display. On sway, the broker also asks
+`swaymsg` to float, move to the current workspace, and focus the dialog window
+so it pops up instead of opening hidden/unfocused.
 
 How the connection works:
 
@@ -312,7 +317,7 @@ client/opencode/
   plugins/           # host-setup.ts, llm-tunnel.ts, config-update.ts, notify.ts, rtk.ts
 install.sh           # client/local-llm installer (+ backup, key fetch, ./log)
 server/
-  rust/              # Rust launcher, broker, run helper, sudo shim
+  rust/              # Rust launcher, brokers, native GUI dialog (egui/wgpu), askpass, sudo shim
   files/             # askpass, launcher.md, /run + tmp-ram boot files
   install-server.sh  # one-time setup (builds as you, sudo for root steps)
   install-llm-config.sh # install/sync config into the llm account on a host

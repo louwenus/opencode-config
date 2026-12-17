@@ -32,6 +32,7 @@ ON_SERVER=0
 LOCAL_BROKER_STATE="$HOME/.local/state/opencode"
 LOCAL_BROKER_SOCKET="$LOCAL_BROKER_STATE/local-broker.sock"
 LOCAL_BROKER_BIN="$HOME/.local/bin/opencode-local-broker"
+LOCAL_GUI_BIN="$HOME/.local/bin/opencode-gui"
 LOCAL_BROKER_ENSURE="$HOME/.local/bin/opencode-local-broker-ensure"
 LOCAL_BROKER_TUNNEL="$HOME/.local/bin/opencode-local-broker-tunnel"
 LOCAL_BROKER_CONF="$DEST/local-broker.conf"
@@ -264,39 +265,50 @@ setup_local_broker() {
     mkdir -p "$HOME/.local/bin" "$LOCAL_BROKER_STATE"
     chmod 700 "$LOCAL_BROKER_STATE"
 
-    local built=""
+    local built="" built_gui=""
     local target_dir="${OPENCODE_LLM_TARGET_DIR:-$HOME/.cache/opencode-llm/target}"
     if have cargo && [ -f "$SCRIPT_DIR/server/rust/Cargo.toml" ]; then
-        log "building local broker (cargo --release --bin opencode-local-broker)"
+        log "building local broker and native dialog helper (opencode-local-broker, opencode-gui)"
         if CARGO_TARGET_DIR="$target_dir" cargo build --release --quiet \
             --manifest-path "$SCRIPT_DIR/server/rust/Cargo.toml" \
-            --bin opencode-local-broker; then
+            --bin opencode-local-broker --bin opencode-gui; then
             built="$target_dir/release/opencode-local-broker"
+            built_gui="$target_dir/release/opencode-gui"
         else
-            warn "cargo build of the local broker failed"
+            warn "cargo build of the local broker/GUI failed"
         fi
     fi
-    if [ -n "$built" ] && [ -x "$built" ]; then
-        install -m 0755 "$built" "$LOCAL_BROKER_BIN"
-        log "installed $LOCAL_BROKER_BIN"
-    elif [ -x "$LOCAL_BROKER_BIN" ]; then
-        log "keeping existing local broker binary $LOCAL_BROKER_BIN"
-    elif [ "$ON_SERVER" -eq 1 ] && [ -x /usr/local/lib/opencode/local-broker ]; then
-        install -m 0755 /usr/local/lib/opencode/local-broker "$LOCAL_BROKER_BIN"
-        log "installed $LOCAL_BROKER_BIN from /usr/local/lib/opencode/local-broker"
-    elif have ssh; then
-        log "trying to copy the local broker binary from $SERVER"
-        if ssh_srv 'cat /usr/local/lib/opencode/local-broker' >"$LOCAL_BROKER_BIN.tmp" 2>/dev/null &&
-            [ -s "$LOCAL_BROKER_BIN.tmp" ]; then
-            chmod 0755 "$LOCAL_BROKER_BIN.tmp"
-            mv "$LOCAL_BROKER_BIN.tmp" "$LOCAL_BROKER_BIN"
-            log "installed $LOCAL_BROKER_BIN from $SERVER"
-        else
-            rm -f "$LOCAL_BROKER_BIN.tmp"
+    local item name dst src dst_src
+    for item in \
+        "opencode-local-broker|$LOCAL_BROKER_BIN|/usr/local/lib/opencode/local-broker" \
+        "opencode-gui|$LOCAL_GUI_BIN|/usr/local/lib/opencode/opencode-gui"; do
+        IFS='|' read -r name dst dst_src <<<"$item"
+        src=""
+        [ "$name" = "opencode-local-broker" ] && src="$built"
+        [ "$name" = "opencode-gui" ] && src="$built_gui"
+        if [ -n "$src" ] && [ -x "$src" ]; then
+            install -m 0755 "$src" "$dst"
+            log "installed $dst"
+        elif [ -x "$dst" ]; then
+            log "keeping existing $dst"
+        elif [ "$ON_SERVER" -eq 1 ] && [ -x "$dst_src" ]; then
+            install -m 0755 "$dst_src" "$dst"
+            log "installed $dst from $dst_src"
+        elif have ssh; then
+            log "trying to copy $name from $SERVER"
+            if ssh_srv "cat $dst_src" >"$dst.tmp" 2>/dev/null && [ -s "$dst.tmp" ]; then
+                chmod 0755 "$dst.tmp"
+                mv "$dst.tmp" "$dst"
+                log "installed $dst from $SERVER"
+            else
+                rm -f "$dst.tmp"
+            fi
         fi
-    fi
+    done
     if [ ! -x "$LOCAL_BROKER_BIN" ]; then
         warn "no local broker binary available (cargo missing and no server copy); remote approvals will fall back to TTY/ssh -X"
+    elif [ ! -x "$LOCAL_GUI_BIN" ]; then
+        warn "no native dialog binary available; broker will fall back to zenity/yad/kdialog"
     fi
 
     detect_server_home
@@ -1210,6 +1222,7 @@ echo
 log "installed config into $DEST"
 if [ "$LOCAL_BROKER" = yes ]; then
     log "local approval broker: $LOCAL_BROKER_BIN (socket forward: $SERVER:$REMOTE_SOCKET)"
+    log "native approval/password dialog: $LOCAL_GUI_BIN"
 fi
 if [ "$SERVER_CONFIG" = yes ] && [ "$SERVER_LLM_GROUP" -eq 1 ]; then
     log "on-server llm config: installed for llm on $SERVER"
