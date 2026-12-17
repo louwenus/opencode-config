@@ -174,18 +174,25 @@ configure_llm_rustup() {
         log "llm has no rustup; no default toolchain to copy"
         return 0
     fi
-    if ! have runuser; then
-        log "WARNING: runuser is missing; cannot set llm's rustup default"
+    local llm_uid llm_gid runner=()
+    llm_uid="$(getent passwd llm | cut -d: -f3 || true)"
+    llm_gid="$(getent passwd llm | cut -d: -f4 || true)"
+    if have setpriv && [ -n "$llm_uid" ] && [ -n "$llm_gid" ]; then
+        runner=(setpriv --reuid "$llm_uid" --regid "$llm_gid" --init-groups --)
+    elif have runuser; then
+        runner=(runuser -u llm --)
+    else
+        log "WARNING: neither setpriv nor runuser is available; cannot set llm's rustup default"
         return 0
     fi
     log "copying your rustup default '$want' to the llm account"
     if ! run_root "install $want for llm's rustup" \
-        runuser -u llm -- env HOME="$lhome" "$lrustup" toolchain install "$want"; then
+        "${runner[@]}" env HOME="$lhome" "$lrustup" toolchain install "$want"; then
         log "WARNING: could not install $want for llm; continuing"
         return 0
     fi
     if ! run_root "set llm's rustup default to $want" \
-        runuser -u llm -- env HOME="$lhome" "$lrustup" default "$want"; then
+        "${runner[@]}" env HOME="$lhome" "$lrustup" default "$want"; then
         log "WARNING: could not set llm's default to $want; continuing"
     fi
 }

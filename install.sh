@@ -799,8 +799,17 @@ setup_local_llm() {
     run_root "prepare llm SSH directory" install -d -m 0700 -o llm -g llm "$lhome/.ssh"
     # The llm home is not readable by the caller, so check as root.
     if ! run_root "check whether $keyfile exists for llm" test -f "$keyfile"; then
-        run_root "generate an SSH key for llm" \
-            runuser -u llm -- env HOME="$lhome" ssh-keygen -t "$keytype" -N '' -C "llm@$(hostname -s)" -f "$keyfile"
+        local luid lgid
+        luid="$(getent passwd llm | cut -d: -f3)"
+        lgid="$(getent passwd llm | cut -d: -f4)"
+        if have setpriv && [ -n "$luid" ] && [ -n "$lgid" ]; then
+            run_root "generate an SSH key for llm" \
+                setpriv --reuid "$luid" --regid "$lgid" --init-groups -- \
+                env HOME="$lhome" ssh-keygen -t "$keytype" -N '' -C "llm@$(hostname -s)" -f "$keyfile"
+        else
+            run_root "generate an SSH key for llm" \
+                runuser -u llm -- env HOME="$lhome" ssh-keygen -t "$keytype" -N '' -C "llm@$(hostname -s)" -f "$keyfile"
+        fi
     fi
     run_root "fix llm SSH key permissions" chmod 600 "$keyfile"
     run_root "fix llm SSH public key permissions" chmod 644 "$keyfile.pub"
