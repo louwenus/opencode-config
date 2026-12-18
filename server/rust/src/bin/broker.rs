@@ -374,6 +374,7 @@ fn build_argv(
     target: &str,
     command: &[String],
     preserve_env: bool,
+    preserve_only: Option<&[String]>,
     non_interactive: bool,
     env_overrides: Option<&HashMap<String, String>>,
 ) -> Result<ExecPlan, String> {
@@ -403,7 +404,15 @@ fn build_argv(
         auth_flags.push("-n".to_string());
     }
     if preserve_env {
-        auth_flags.push("-E".to_string());
+        match preserve_only {
+            // Transfer only the exact variables requested by
+            // --preserve-env=NAMES to the real sudo invocation.
+            Some(names) if !names.is_empty() => {
+                auth_flags.push(format!("--preserve-env={}", names.join(",")));
+            }
+            Some(_) => {}
+            None => auth_flags.push("-E".to_string()),
+        }
     }
 
     let sudo = if Path::new(SUDO_BIN).is_file() {
@@ -459,30 +468,39 @@ fn spawn_command(
     command.spawn()
 }
 
-fn escape_preview(value: &str, limit: usize) -> (String, bool) {
+/// Render an untrusted string as printable ASCII (debug-style escapes) so
+/// approval prompts cannot be spoofed by control characters, terminal escape
+/// sequences, Unicode bidi/format characters, or unusual glyphs.
+fn escape_ascii_preview(value: &str, limit: Option<usize>) -> (String, bool) {
     let mut out = String::new();
     let mut count = 0usize;
     let mut truncated = false;
     for ch in value.chars() {
-        if count >= limit {
-            truncated = true;
-            break;
+        if let Some(limit) = limit {
+            if count >= limit {
+                truncated = true;
+                break;
+            }
         }
-        let piece = match ch {
-            '\\' => "\\\\".to_string(),
-            '\n' => "\\n".to_string(),
-            '\r' => "\\r".to_string(),
-            '\t' => "\\t".to_string(),
-            c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
-            c => c.to_string(),
-        };
-        out.push_str(&piece);
         count += 1;
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii_graphic() || c == ' ' => out.push(c),
+            c if c.is_ascii() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+        }
     }
     if truncated {
-        out.push('…');
+        out.push_str("...");
     }
     (out, truncated)
+}
+
+fn escape_display(value: &str) -> String {
+    escape_ascii_preview(value, None).0
 }
 
 fn approval_warning(
@@ -507,8 +525,8 @@ fn approval_warning(
             entries.sort_by(|a, b| a.0.cmp(b.0));
             let total = entries.len();
             for (index, (key, value)) in entries.into_iter().enumerate() {
-                let (key_escaped, _) = escape_preview(key, MAX_FIELD_CHARS);
-                let (value_escaped, _) = escape_preview(value, MAX_FIELD_CHARS);
+                let (key_escaped, _) = escape_ascii_preview(key, Some(MAX_FIELD_CHARS));
+                let (value_escaped, _) = escape_ascii_preview(value, Some(MAX_FIELD_CHARS));
                 let line = format!("  {key_escaped}={value_escaped}");
                 let line_chars = line.chars().count() + 1;
                 if used + line_chars > MAX_WARNING_CHARS {
@@ -906,6 +924,7 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
         &target,
         &parsed.command,
         preserve_env,
+        parsed.preserve_only.as_deref(),
         parsed.non_interactive,
         env_overrides.as_ref(),
     ) {
@@ -916,22 +935,24 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
         }
     };
     let command_text = shell_join(&parsed.command);
+    let command_display = escape_display(&command_text);
     let requested_cwd = parsed
         .chdir
         .clone()
         .unwrap_or_else(|| request.cwd.clone());
     let workdir = command_workdir(&requested_cwd, &session.info.user);
+    let workdir_display = escape_display(&workdir.to_string_lossy());
     if requested_cwd.is_empty() || workdir != Path::new(&requested_cwd) {
         session.log(&format!(
-            "using working directory {} (requested {:?})",
-            workdir.display(),
-            requested_cwd
+            "using working directory {} (requested {})",
+            workdir_display,
+            escape_display(&requested_cwd)
         ));
     }
     let warning = approval_warning(preserve_env, env_overrides.as_ref());
-    let mut extras: Vec<String> = vec![format!("workdir: {}", workdir.display())];
+    let mut extras: Vec<String> = vec![format!("workdir: {workdir_display}")];
     if let Some(prompt) = parsed.prompt.as_deref().filter(|value| !value.is_empty()) {
-        extras.push(prompt.to_string());
+        extras.push(escape_display(prompt));
     }
     if let Some(warning) = &warning {
         extras.push(warning.clone());
@@ -942,13 +963,13 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
     session.log(&format!(
         "request target={} workdir={} command={:?}",
         target,
-        workdir.display(),
-        command_text
+        workdir_display,
+        command_display
     ));
     let decision = ask(
         &session,
         &target,
-        &command_text,
+        &command_display,
         extra,
         warning.is_some(),
         parsed.non_interactive,
@@ -971,7 +992,7 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
                         background: Some(true),
                     },
                 );
-                session.log(&format!("started background command={command_text:?}"));
+                session.log(&format!("started background command={command_display:?}"));
             }
             Err(error) => {
                 session.log(&format!("spawn failed: {error}"));
@@ -1028,7 +1049,7 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
     if let Ok(mut writer) = writer.lock() {
         let _ = send_frame(&mut writer, b'X', &code.to_be_bytes());
     }
-    session.log(&format!("exit={code} command={command_text:?}"));
+    session.log(&format!("exit={code} command={command_display:?}"));
 }
 
 fn main() {

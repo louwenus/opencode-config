@@ -120,6 +120,12 @@ ensure_rust() {
         return 0
     fi
     log "cargo/rustc is not usable; installing or repairing Rust for $USER_NAME (no root)"
+    if ! have rustup; then
+        if declare -F base_try_repo_package >/dev/null 2>&1 && base_try_repo_package rustup; then
+            log "installed rustup from the configured repository"
+            export PATH="/usr/local/bin:/usr/bin:$PATH"
+        fi
+    fi
     if have rustup; then
         USER_TOOLCHAIN="$(rustup default 2>/dev/null | awk '{print $1}')"
         if [ -z "$USER_TOOLCHAIN" ]; then
@@ -210,6 +216,11 @@ log "repo: $HERE"
 log "running as: $USER_NAME"
 log "backup directory: $BACKUP"
 log "root steps will use sudo"
+
+# --- base packages -------------------------------------------------------
+# shellcheck source=install-lib/base-packages.sh
+. "$HERE/install-lib/base-packages.sh"
+ensure_base_packages
 
 # --- real OpenCode binary -------------------------------------------------
 REAL=""

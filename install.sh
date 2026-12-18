@@ -203,6 +203,11 @@ PY
 . "$SCRIPT_DIR/server/install-lib/local-llm.sh"
 # shellcheck source=server/install-lib/tmp-setup.sh
 . "$SCRIPT_DIR/server/install-lib/tmp-setup.sh"
+# shellcheck source=server/install-lib/base-packages.sh
+. "$SCRIPT_DIR/server/install-lib/base-packages.sh"
+
+# --- 0. base packages ----------------------------------------------------
+ensure_base_packages
 
 # --- 1. local OpenCode config -------------------------------------------
 log "installing OpenCode config into $DEST (backup: $BACKUP)"

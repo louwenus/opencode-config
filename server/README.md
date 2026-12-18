@@ -4,12 +4,16 @@ This directory contains the **privileged, one-time** server-side pieces. They
 are intentionally **not** invoked by the client `install.sh`. Run them once per
 machine as your normal user, then use the client installer for each user.
 
-The launcher, brokers, native dialog helper, askpass client, run helper and
-`sudo` shim are **Rust** programs in `server/rust/`. `install-server.sh` builds
-them with cargo and installs the binaries. Rust is installed automatically when needed:
+The launcher, brokers, native dialog helper, askpass client, tunnel daemon, run
+helper and `sudo` shim are **Rust** programs in `server/rust/`. `install-server.sh`
+builds them with cargo and installs the binaries. Missing base packages
+(including `opencode` and repository packages) are installed through the
+detected distro package manager; Rust is installed automatically when needed:
 
 - the `cargo`/`rustc` already in your `PATH`, or
-- a user-level rustup installation (never a root-owned cargo build).
+- a user-level rustup installation (installing the distro `rustup` package
+  first when the configured repositories provide it, otherwise using
+  `https://sh.rustup.rs`; never a root-owned cargo build).
 
 If rustup exists but has no default toolchain (the "could not choose a version
 of cargo" error), the script installs **nightly** and sets it as *your*
@@ -131,11 +135,13 @@ a timeout. Dangerous identity/tty options (`-i`, `-s`, `-l`, `-g`, `-U`, ...)
 are refused. Detailed behavior and diagnostics are kept in
 `docs/sudo-debug.md`.
 
-Unsupported/dangerous sudo options are refused. The broker reuses unknown
-options via `sudo -u <target> ...` / `sudo ...`, but the approval prompt shows
-only the actual command that will run (with `-p` comment text shown separately);
-running as the launcher only allows direct commands (harmless
-`-H`/`--set-home` is ignored).
+Unsupported, dangerous, or unknown sudo options are refused. The approval
+prompt shows the command, effective working directory, and `-p` comment text as
+printable ASCII with control, terminal-escape, Unicode bidi/format, and
+non-ASCII characters escaped, so prompt lines cannot be spoofed. `-E` warns
+about environment overrides and forces a fresh approval; `--preserve-env=NAMES`
+forwards exactly those variable names to real sudo. Running as the launcher
+only allows direct commands (harmless `-H`/`--set-home` is ignored).
 
 ## Local broker / distant broker approval
 

@@ -61,6 +61,7 @@ fn lock_start_file(path: &Path) -> Result<fs::File, String> {
         .write(true)
         .create(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let fd = file.as_raw_fd();
@@ -127,6 +128,7 @@ fn ensure_workspace_service(real: &str, state_dir: &Path) -> Result<(), String> 
         .create(true)
         .append(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&log_path)
         .map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
     let log_err = log
