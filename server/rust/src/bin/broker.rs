@@ -3,7 +3,8 @@
 //! Runs as the human who launched `opencode` (never root). The llm agent's
 //! sudo shim connects over a Unix socket; this process shows the exact command,
 //! asks Approve / Deny / Accept for 10 min, and executes the command as the
-//! launcher (or through the launcher's sudo for root).
+//! launcher or, through the launcher's real sudo (with askpass), as root or
+//! another allowed account such as serv.
 use opencode_llm::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -66,10 +67,6 @@ impl Session {
         if let Ok(mut file) = open_private_append(&self.log_path) {
             let _ = file.write_all(line.as_bytes());
         }
-    }
-
-    fn launcher_in_group(&self, group: &str) -> bool {
-        user_in_group(&self.info.user, group)
     }
 
     fn approved(&self, target: &str) -> bool {
@@ -172,48 +169,16 @@ fn build_argv(
     request: &Request,
 ) -> Result<ExecPlan, String> {
     let target = request.target.as_str();
-    if target != "root" && target != session.info.user {
+    if !valid_target_user(target) {
         return Err("invalid target".to_string());
     }
-    if target == "root" && !session.launcher_in_group("wheel") {
-        return Err("launcher is not in the wheel group".to_string());
+    if passwd_by_name(target).is_none() {
+        return Err(format!("unknown target user: {target}"));
     }
-    let wheel = session.launcher_in_group("wheel");
-
-    let mut auth_flags: Vec<String> = Vec::new();
-    if target == "root" || wheel {
-        auth_flags.push("-A".to_string());
-        if request.non_interactive {
-            auth_flags.push("-n".to_string());
-        }
-        if request.preserve_env {
-            auth_flags.push("-E".to_string());
-        }
-        if let Some(prompt) = &request.prompt {
-            auth_flags.push("-p".to_string());
-            auth_flags.push(prompt.clone());
-        }
-    }
-
-    let sudo = if Path::new(SUDO_BIN).is_file() {
-        SUDO_BIN.to_string()
-    } else {
-        "sudo".to_string()
-    };
-
-    let argv = if target == "root" {
-        let mut argv = vec![sudo];
-        argv.extend(auth_flags);
-        argv.extend(request.options.clone());
-        argv.extend(request.command.clone());
-        argv
-    } else if wheel {
-        let mut argv = vec![sudo, "-u".to_string(), session.info.user.clone()];
-        argv.extend(auth_flags);
-        argv.extend(request.options.clone());
-        argv.extend(request.command.clone());
-        argv
-    } else {
+    let launcher = session.info.user.as_str();
+    if target == launcher {
+        // The broker already runs as the launcher, so no escalation is needed;
+        // the approval step above still applies.
         let filtered: Vec<String> = request
             .options
             .iter()
@@ -221,10 +186,40 @@ fn build_argv(
             .cloned()
             .collect();
         if !filtered.is_empty() {
-            return Err("sudo options are not supported for a non-wheel launcher".to_string());
+            return Err("sudo options are not supported when targeting the launcher".to_string());
         }
-        request.command.clone()
+        return Ok((
+            request.command.clone(),
+            target.to_string(),
+            session.backend_env(request),
+        ));
+    }
+
+    // Root and other accounts go through the launcher's real sudo. Do not
+    // pre-check group membership (wheel vs sudo differs by distro); sudo itself
+    // decides whether the launcher may escalate to this target and handles any
+    // required authentication via askpass.
+    let mut auth_flags: Vec<String> = vec!["-A".to_string()];
+    if request.non_interactive {
+        auth_flags.push("-n".to_string());
+    }
+    if request.preserve_env {
+        auth_flags.push("-E".to_string());
+    }
+
+    let sudo = if Path::new(SUDO_BIN).is_file() {
+        SUDO_BIN.to_string()
+    } else {
+        "sudo".to_string()
     };
+    let mut argv = vec![sudo];
+    if target != "root" {
+        argv.push("-u".to_string());
+        argv.push(target.to_string());
+    }
+    argv.extend(auth_flags);
+    argv.extend(request.options.clone());
+    argv.extend(request.command.clone());
 
     Ok((argv, target.to_string(), session.backend_env(request)))
 }
@@ -232,17 +227,12 @@ fn build_argv(
 fn spawn_command(
     argv: &[String],
     env: &HashMap<String, String>,
-    cwd: &str,
+    workdir: &Path,
     background: bool,
 ) -> io::Result<Child> {
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
-    let directory = if Path::new(cwd).is_dir() {
-        PathBuf::from(cwd)
-    } else {
-        PathBuf::from("/home/llm")
-    };
-    command.current_dir(directory);
+    command.current_dir(workdir);
     command.env_clear();
     command.envs(env);
     command.stdin(Stdio::null());
@@ -588,7 +578,7 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
         reply_error(&mut stream, "invalid session token");
         return;
     }
-    if request.target != "root" && request.target != session.info.user {
+    if !valid_target_user(&request.target) {
         reply_error(&mut stream, "invalid target");
         return;
     }
@@ -603,7 +593,15 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
             return;
         }
     };
-    let command_text = shell_join(&argv);
+    let command_text = shell_join(&request.command);
+    let workdir = command_workdir(&request.cwd, &session.info.user);
+    if request.cwd.is_empty() || workdir != Path::new(&request.cwd) {
+        session.log(&format!(
+            "using working directory {} (requested {:?})",
+            workdir.display(),
+            request.cwd
+        ));
+    }
     let extra = request.prompt.as_deref();
     session.log(&format!(
         "request target={} command={:?}",
@@ -624,7 +622,7 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
     }
 
     if request.background {
-        match spawn_command(&argv, &env, &request.cwd, true) {
+        match spawn_command(&argv, &env, &workdir, true) {
             Ok(_child) => {
                 let _ = send_line(
                     &mut stream,
@@ -644,7 +642,7 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
         return;
     }
 
-    let mut child = match spawn_command(&argv, &env, &request.cwd, false) {
+    let mut child = match spawn_command(&argv, &env, &workdir, false) {
         Ok(child) => child,
         Err(error) => {
             session.log(&format!("spawn failed: {error}"));

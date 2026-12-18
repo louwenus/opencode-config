@@ -3,7 +3,7 @@
 # this machine (the "on-server" half of the config install).
 #
 # Runs as a normal user in group llm; uses `sudo -n -u llm` for the llm-owned
-# files. Preserves llm's local.key, launcher.md and other untracked files.
+# files. Preserves llm's local.key and other untracked per-host files.
 # Called by client `install.sh` (streamed over SSH) and can be run directly
 # on the server:
 #   ./server/install-llm-config.sh --source client/opencode
@@ -66,7 +66,6 @@ if [ -z "$LLM_HOME" ] || [ ! -d "$LLM_HOME" ]; then
     exit 1
 fi
 DEST="$LLM_HOME/.config/opencode"
-LAUNCHER="$HERE/files/usr/local/lib/opencode/launcher.md"
 
 # Stage the source under a world-traversable temp directory: the llm account
 # often cannot read the caller's home (e.g. /home/mwa is 0700), and `sudo -u
@@ -74,10 +73,6 @@ LAUNCHER="$HERE/files/usr/local/lib/opencode/launcher.md"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/opencode-llm-src-$STAMP.XXXXXX")"
 chmod 0755 "$STAGE"
 cp -a "$SOURCE/." "$STAGE/"
-if [ -f "$LAUNCHER" ]; then
-    cp "$LAUNCHER" "$STAGE/launcher.md"
-    LAUNCHER="$STAGE/launcher.md"
-fi
 rm -f "$STAGE/local.key" "$STAGE"/*.key 2>/dev/null || true
 chmod -R a+rX "$STAGE"
 SOURCE="$STAGE"
@@ -89,7 +84,7 @@ if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
     log "backed up existing llm config -> $BACKUP"
 fi
 
-as_llm mkdir -p "$DEST/agents" "$DEST/plugins"
+as_llm mkdir -p "$DEST/agents" "$DEST/plugins" "$DEST/docs"
 as_llm cp "$SOURCE/opencode.json" "$DEST/opencode.json"
 as_llm cp "$SOURCE/dcp.jsonc" "$DEST/dcp.jsonc"
 
@@ -109,13 +104,17 @@ for f in "$SOURCE"/plugins/*.ts; do
     [ -e "$f" ] || continue
     as_llm cp "$f" "$DEST/plugins/$(basename "$f")"
 done
-
-for candidate in "$LAUNCHER" "$LLM_HOME/.config/opencode/launcher.md"; do
-    if [ -f "$candidate" ]; then
-        if [ "$candidate" != "$DEST/launcher.md" ]; then
-            as_llm cp "$candidate" "$DEST/launcher.md"
-        fi
-        break
+for f in "$SOURCE"/docs/*; do
+    [ -e "$f" ] || continue
+    as_llm cp "$f" "$DEST/docs/$(basename "$f")"
+    if [ -x "$f" ]; then as_llm chmod 755 "$DEST/docs/$(basename "$f")"; else as_llm chmod 644 "$DEST/docs/$(basename "$f")"; fi
+done
+for f in "$DEST"/docs/*; do
+    [ -e "$f" ] || continue
+    base="$(basename "$f")"
+    if [ ! -e "$SOURCE/docs/$base" ]; then
+        as_llm rm -f "$f"
+        log "removed stale llm doc: docs/$base"
     fi
 done
 
@@ -123,25 +122,31 @@ if ! as_llm test -f "$DEST/local.key"; then
     warn "$DEST/local.key is missing; model requests will fail with 401 until it is added"
 fi
 
-as_llm chmod 755 "$DEST" "$DEST/agents" "$DEST/plugins"
+as_llm chmod 755 "$DEST" "$DEST/agents" "$DEST/plugins" "$DEST/docs"
 as_llm chmod 644 "$DEST/opencode.json" "$DEST/dcp.jsonc"
 for f in "$DEST"/agents/*.md "$DEST"/plugins/*.ts; do
     [ -e "$f" ] && as_llm chmod 644 "$f"
 done
-if as_llm test -f "$DEST/launcher.md"; then
-    as_llm chmod 644 "$DEST/launcher.md"
+if as_llm test -f "$DEST/docs/AGENT_RULES.md"; then
     if command -v python3 >/dev/null 2>&1; then
-        if as_llm python3 - "$DEST/opencode.json" "$DEST/launcher.md" <<'PY'
+        if as_llm python3 - "$DEST/opencode.json" "$DEST/docs/AGENT_RULES.md" <<'PY'
 import json, os, sys
-cfg, launcher = sys.argv[1], sys.argv[2]
+cfg, doc = sys.argv[1], sys.argv[2]
 with open(cfg, encoding="utf-8") as fh:
     data = json.load(fh)
 instructions = data.get("instructions")
 if not isinstance(instructions, list):
     instructions = []
-if launcher not in instructions:
-    instructions.append(launcher)
-data["instructions"] = instructions
+def is_old_launcher(path):
+    return isinstance(path, str) and (path == "launcher.md" or path.endswith("/launcher.md"))
+cleaned = []
+for path in instructions:
+    if is_old_launcher(path) or path in cleaned:
+        continue
+    cleaned.append(path)
+if doc not in cleaned:
+    cleaned.append(doc)
+data["instructions"] = cleaned
 tmp = cfg + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(data, fh, indent=2)
@@ -149,16 +154,22 @@ with open(tmp, "w", encoding="utf-8") as fh:
 os.replace(tmp, cfg)
 PY
         then
-            log "referenced launcher.md from $DEST/opencode.json"
+            log "referenced docs/AGENT_RULES.md from $DEST/opencode.json"
         else
-            warn "could not patch launcher instructions in $DEST/opencode.json"
+            warn "could not patch docs instructions in $DEST/opencode.json"
         fi
         as_llm chmod 644 "$DEST/opencode.json"
     else
-        warn "python3 not found; add $DEST/launcher.md to the instructions array manually"
+        warn "python3 not found; add $DEST/docs/AGENT_RULES.md to the instructions array manually"
     fi
 else
-    warn "$DEST/launcher.md not found; launcher instructions were not added"
+    warn "$DEST/docs/AGENT_RULES.md not found; agent instructions were not added"
+fi
+
+# Keep old launcher instructions out of the installed config after the refactor.
+if as_llm test -f "$DEST/launcher.md"; then
+    as_llm rm -f "$DEST/launcher.md"
+    log "removed stale llm launcher.md; use docs/sudo.md"
 fi
 
 log "llm OpenCode config installed on $(hostname -s)"

@@ -8,7 +8,7 @@ use std::env;
 use std::ffi::CStr;
 use std::fs;
 use std::io::{self, IsTerminal};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,6 +22,15 @@ fn fail(msg: &str) -> ! {
 fn executable(path: &Path) -> bool {
     fs::metadata(path)
         .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+fn usable_session_helper(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| {
+            let mode = meta.permissions().mode();
+            meta.is_file() && meta.uid() == 0 && mode & 0o4000 != 0 && mode & 0o111 != 0
+        })
         .unwrap_or(false)
 }
 
@@ -63,6 +72,21 @@ fn find_real() -> PathBuf {
         }
     }
     fail("cannot find the real opencode binary");
+}
+
+/// Return the canonical cwd when it is strictly below the launcher's home
+/// (and not the home directory itself). Such sessions use the setuid session
+/// helper to expose just that subtree via an ID-mapped mount.
+fn session_mapped_cwd(user: &str, cwd: &Path) -> Option<PathBuf> {
+    let home = fs::canonicalize(home_for(user)?).ok()?;
+    if home == Path::new("/") {
+        return None;
+    }
+    let cwd = fs::canonicalize(cwd).ok()?;
+    if cwd == home || !cwd.starts_with(&home) || !cwd.is_dir() {
+        return None;
+    }
+    Some(cwd)
 }
 
 fn tty_name() -> Option<String> {
@@ -129,7 +153,6 @@ fn main() {
         user: user.clone(),
         uid,
         gid,
-        wheel: user_in_group(&user, "wheel"),
         token,
         socket,
         session_dir: sdir.to_string_lossy().into_owned(),
@@ -213,6 +236,32 @@ fn main() {
 
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let run = lib.join("run-opencode");
+
+    let helper = env::var_os("OPENCODE_SESSION_HELPER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| lib.join("session-run"));
+    if usable_session_helper(&helper) {
+        if let Some(mapped_cwd) = session_mapped_cwd(&user, &cwd) {
+            let mut cmd = Command::new(&helper);
+            cmd.arg("--launcher-file")
+                .arg(&launcher_file)
+                .arg("--real")
+                .arg(&real)
+                .arg("--cwd")
+                .arg(&mapped_cwd)
+                .arg("--lib")
+                .arg(&lib)
+                .arg("--")
+                .args(&args);
+            let error = cmd.exec();
+            let _ = child.kill();
+            fail(&format!(
+                "cannot exec session helper {}: {error}",
+                helper.display()
+            ));
+        }
+    }
+
     let sudo = env::var_os("OPENCODE_SUDO_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

@@ -158,7 +158,7 @@ build_rust() {
     else
         CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --manifest-path "$RUST/Cargo.toml"
     fi
-    for binary in opencode-launcher opencode-broker opencode-local-broker opencode-gui opencode-askpass-client opencode-run opencode-sudo; do
+    for binary in opencode-launcher opencode-broker opencode-local-broker opencode-gui opencode-askpass-client opencode-run opencode-session-run opencode-sudo; do
         if [ ! -x "$BIN_DIR/$binary" ]; then
             log "ERROR: build did not produce $binary"
             exit 1
@@ -229,7 +229,7 @@ else
 fi
 
 # --- build as the invoking user, install with sudo -----------------------
-log "why: the launcher, distant broker, local broker, native GUI dialog, askpass client, run helper and sudo shim are Rust programs"
+log "why: the launcher, distant broker, local broker, native GUI dialog, askpass client, run helper, session helper and sudo shim are Rust programs"
 build_rust
 
 install_file "$BIN_DIR/opencode-launcher" /usr/local/bin/opencode 0755 root root
@@ -238,12 +238,20 @@ install_file "$BIN_DIR/opencode-local-broker" /usr/local/lib/opencode/local-brok
 install_file "$BIN_DIR/opencode-gui" /usr/local/lib/opencode/opencode-gui 0755 root root
 install_file "$BIN_DIR/opencode-askpass-client" /usr/local/lib/opencode/askpass-client 0755 root root
 install_file "$BIN_DIR/opencode-run" /usr/local/lib/opencode/run-opencode 0755 root root
+# Setuid root: validates the launching user/cwd, creates a private mount
+# namespace with an ID-mapped view of a directory under the launcher's home,
+# then drops to llm before execing run-opencode.
+install_file "$BIN_DIR/opencode-session-run" /usr/local/lib/opencode/session-run 4755 root root
+run_root "ensure setuid bit on session-run" chmod 4755 /usr/local/lib/opencode/session-run
+if findmnt -no OPTIONS -T /usr/local/lib/opencode 2>/dev/null | tr ',' '\n' | grep -qx nosuid; then
+    log "WARNING: /usr/local/lib/opencode is mounted nosuid; setuid session-run will not work"
+fi
 install_file "$BIN_DIR/opencode-sudo" /usr/local/lib/opencode/bin/sudo 0755 root root
 remove_stale /usr/local/lib/opencode/broker.py
 remove_stale /usr/local/lib/opencode/run-opencode.py
+remove_stale /usr/local/lib/opencode/launcher.md
 
 install_file "$FILES/usr/local/lib/opencode/askpass.sh" /usr/local/lib/opencode/askpass.sh 0755 root root
-install_file "$FILES/usr/local/lib/opencode/launcher.md" /usr/local/lib/opencode/launcher.md 0644 root root
 install_file "$FILES/usr/local/lib/opencode/tmp-ram-start.sh" /usr/local/lib/opencode/tmp-ram-start.sh 0755 root root
 install_file "$FILES/usr/local/lib/opencode/tmp-ram-stop.sh" /usr/local/lib/opencode/tmp-ram-stop.sh 0755 root root
 run_root "create /usr/local/lib/opencode/bin" install -d -m 0755 -o root -g root /usr/local/lib/opencode/bin
@@ -288,27 +296,46 @@ if ! run_root "validate the full sudoers configuration" sh -c 'visudo -c >/dev/n
 fi
 
 # --- llm OpenCode instructions ------------------------------------------
-log "why: tell the llm agent how to use the sudo shim and who launched it"
+log "why: install the on-demand agent docs and point instructions at their index"
 LLM_CFG="$LLM_HOME/.config/opencode"
+BUNDLE_DOCS="$HERE/../client/opencode/docs"
 run_root "fix existing llm config/ownership" sh -c \
     'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ "$LLM_CFG"
 if run_root "check whether $LLM_CFG exists" test -d "$LLM_CFG"; then
-    install_file "$FILES/usr/local/lib/opencode/launcher.md" "$LLM_CFG/launcher.md" 0644 llm llm
+    if [ -d "$BUNDLE_DOCS" ]; then
+        run_root "create llm docs directory" install -d -m 0755 -o llm -g llm "$LLM_CFG/docs"
+        for doc in "$BUNDLE_DOCS"/*; do
+            [ -e "$doc" ] || continue
+            mode=0644
+            [ -x "$doc" ] && mode=0755
+            install_file "$doc" "$LLM_CFG/docs/$(basename "$doc")" "$mode" llm llm
+        done
+        remove_stale "$LLM_CFG/launcher.md"
+    else
+        log "WARNING: $BUNDLE_DOCS not found; agent docs were not installed"
+    fi
     if run_root "check whether $LLM_CFG/opencode.json exists" test -f "$LLM_CFG/opencode.json"; then
         backup_if_exists "$LLM_CFG/opencode.json"
         if have python3; then
-            if ! run_root "add launcher.md to the llm OpenCode instructions" \
-                python3 - "$LLM_CFG/opencode.json" "$LLM_CFG/launcher.md" <<'PY'
+            if ! run_root "add docs/AGENT_RULES.md to the llm OpenCode instructions" \
+                python3 - "$LLM_CFG/opencode.json" "$LLM_CFG/docs/AGENT_RULES.md" <<'PY'
 import json, os, sys
-cfg, launcher = sys.argv[1], sys.argv[2]
+cfg, doc = sys.argv[1], sys.argv[2]
 with open(cfg, encoding="utf-8") as fh:
     data = json.load(fh)
 instructions = data.get("instructions")
 if not isinstance(instructions, list):
     instructions = []
-if launcher not in instructions:
-    instructions.append(launcher)
-data["instructions"] = instructions
+def is_old_launcher(path):
+    return isinstance(path, str) and (path == "launcher.md" or path.endswith("/launcher.md"))
+cleaned = []
+for path in instructions:
+    if is_old_launcher(path) or path in cleaned:
+        continue
+    cleaned.append(path)
+if doc not in cleaned:
+    cleaned.append(doc)
+data["instructions"] = cleaned
 tmp = cfg + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(data, fh, indent=2)
@@ -316,17 +343,17 @@ with open(tmp, "w", encoding="utf-8") as fh:
 os.replace(tmp, cfg)
 PY
             then
-                log "added launcher instructions to $LLM_CFG/opencode.json"
+                log "added docs instructions to $LLM_CFG/opencode.json"
             else
                 log "WARNING: could not patch the llm OpenCode instructions; continuing"
             fi
-            run_root "fix llm OpenCode ownership" chown llm:llm "$LLM_CFG/opencode.json" "$LLM_CFG/launcher.md"
-            run_root "fix llm OpenCode modes" chmod 0644 "$LLM_CFG/opencode.json" "$LLM_CFG/launcher.md"
+            run_root "fix llm OpenCode ownership" chown llm:llm "$LLM_CFG/opencode.json"
+            run_root "fix llm OpenCode modes" chmod 0644 "$LLM_CFG/opencode.json"
         else
-            log "WARNING: python3 not found; add $LLM_CFG/launcher.md to the instructions array manually"
+            log "WARNING: python3 not found; add $LLM_CFG/docs/AGENT_RULES.md to the instructions array manually"
         fi
     else
-        log "WARNING: $LLM_CFG/opencode.json not found; launcher.md installed only"
+        log "WARNING: $LLM_CFG/opencode.json not found; agent docs installed only"
     fi
     run_root "fix existing llm .local ownership" sh -c \
         'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ "$LLM_HOME/.local"

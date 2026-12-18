@@ -7,10 +7,9 @@ prompt=${1:-"Password:"}
 # forwarded over SSH). Exit 2 means unavailable -> try local GUI/TTY fallback.
 client=${OPENCODE_ASKPASS_CLIENT:-/usr/local/lib/opencode/askpass-client}
 if [ -x "$client" ]; then
-    answer=$("$client" "$prompt" 2>/dev/null)
+    "$client" "$prompt" 2>/dev/null
     rc=$?
     if [ "$rc" -eq 0 ]; then
-        printf '%s\n' "$answer"
         exit 0
     fi
     if [ "$rc" -eq 1 ]; then

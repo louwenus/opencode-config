@@ -81,7 +81,11 @@ fn prompt_text(request: &LocalApprovalRequest) -> String {
     text
 }
 
-fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<String> {
+fn prompt_gui(
+    broker: &LocalBroker,
+    request: &LocalApprovalRequest,
+    peer: &UnixStream,
+) -> Option<String> {
     if !has_display() {
         broker.log("local GUI unavailable: no DISPLAY/WAYLAND_DISPLAY on this machine");
         return Some("unavailable".to_string());
@@ -97,18 +101,25 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
             "--text".to_string(),
             raw_text.clone(),
         ];
-        if let Some(output) = run_dialog(&argv, Some(title)) {
-            if output.status.success() {
-                let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                broker.log(&format!("GUI(native) prompt answer={answer:?}"));
-                return Some(parse_gui_choice(&answer));
+        match run_dialog_cancellable(&argv, Some(title), Some(peer)) {
+            DialogOutcome::Output(output) => {
+                if output.status.success() {
+                    let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    broker.log(&format!("GUI(native) prompt answer={answer:?}"));
+                    return Some(parse_gui_choice(&answer));
+                }
+                if output.status.code() != Some(2) {
+                    broker.log(&format!(
+                        "native GUI prompt failed status={}; falling back",
+                        output.status
+                    ));
+                }
             }
-            if output.status.code() != Some(2) {
-                broker.log(&format!(
-                    "native GUI prompt failed status={}; falling back",
-                    output.status
-                ));
+            DialogOutcome::Cancelled => {
+                broker.log("local GUI prompt cancelled: requester disconnected");
+                return Some("deny".to_string());
             }
+            DialogOutcome::Failed => {}
         }
     }
     let Some(name) = fallback_gui_name() else {
@@ -116,9 +127,13 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
         return Some("unavailable".to_string());
     };
     let argv = approval_tool_argv(&name, title, &raw_text);
-    let output = match run_dialog(&argv, Some(title)) {
-        Some(output) => output,
-        None => {
+    let output = match run_dialog_cancellable(&argv, Some(title), Some(peer)) {
+        DialogOutcome::Output(output) => output,
+        DialogOutcome::Cancelled => {
+            broker.log("local GUI prompt cancelled: requester disconnected");
+            return Some("deny".to_string());
+        }
+        DialogOutcome::Failed => {
             broker.log("local GUI prompt timed out or could not start");
             return Some("unavailable".to_string());
         }
@@ -141,7 +156,7 @@ fn prompt_gui(broker: &LocalBroker, request: &LocalApprovalRequest) -> Option<St
     Some(parse_gui_choice(&answer))
 }
 
-fn decide(broker: &LocalBroker, request: &LocalApprovalRequest) -> String {
+fn decide(broker: &LocalBroker, request: &LocalApprovalRequest, peer: &UnixStream) -> String {
     if let Some(test) = &broker.test_approve {
         return match test.as_str() {
             "approve" => "approve".to_string(),
@@ -152,7 +167,7 @@ fn decide(broker: &LocalBroker, request: &LocalApprovalRequest) -> String {
         };
     }
     let _guard = broker.prompt_lock.lock().unwrap();
-    prompt_gui(broker, request).unwrap_or_else(|| "unavailable".to_string())
+    prompt_gui(broker, request, peer).unwrap_or_else(|| "unavailable".to_string())
 }
 
 enum PasswordOutcome {
@@ -164,6 +179,7 @@ enum PasswordOutcome {
 fn prompt_password_gui(
     broker: &LocalBroker,
     request: &LocalApprovalRequest,
+    peer: &UnixStream,
 ) -> PasswordOutcome {
     if !has_display() {
         return PasswordOutcome::Unavailable(
@@ -185,16 +201,23 @@ fn prompt_password_gui(
             "--prompt".to_string(),
             prompt.clone(),
         ];
-        if let Some(output) = run_dialog(&argv, Some(title)) {
-            if output.status.success() {
-                let password = trim_dialog_password(&String::from_utf8_lossy(&output.stdout));
-                broker.log("askpass GUI(native) password captured");
-                return PasswordOutcome::Password(password);
+        match run_dialog_cancellable(&argv, Some(title), Some(peer)) {
+            DialogOutcome::Output(output) => {
+                if output.status.success() {
+                    let password = trim_dialog_password(&String::from_utf8_lossy(&output.stdout));
+                    broker.log("askpass GUI(native) password captured");
+                    return PasswordOutcome::Password(password);
+                }
+                if output.status.code() == Some(1) {
+                    broker.log("askpass GUI(native) cancelled");
+                    return PasswordOutcome::Cancelled;
+                }
             }
-            if output.status.code() == Some(1) {
-                broker.log("askpass GUI(native) cancelled");
+            DialogOutcome::Cancelled => {
+                broker.log("askpass GUI(native) closed: requester disconnected");
                 return PasswordOutcome::Cancelled;
             }
+            DialogOutcome::Failed => {}
         }
     }
     let Some(name) = fallback_gui_name() else {
@@ -203,11 +226,18 @@ fn prompt_password_gui(
         );
     };
     let argv = password_tool_argv(&name, title, &prompt);
-    let Some(output) = run_dialog(&argv, Some(title)) else {
-        broker.log("local password prompt timed out or could not start");
-        return PasswordOutcome::Unavailable(
-            "password prompt timed out or could not start".to_string(),
-        );
+    let output = match run_dialog_cancellable(&argv, Some(title), Some(peer)) {
+        DialogOutcome::Output(output) => output,
+        DialogOutcome::Cancelled => {
+            broker.log("local password prompt closed: requester disconnected");
+            return PasswordOutcome::Cancelled;
+        }
+        DialogOutcome::Failed => {
+            broker.log("local password prompt timed out or could not start");
+            return PasswordOutcome::Unavailable(
+                "password prompt timed out or could not start".to_string(),
+            );
+        }
     };
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).to_lowercase();
@@ -222,9 +252,13 @@ fn prompt_password_gui(
     PasswordOutcome::Password(password)
 }
 
-fn decide_password(broker: &LocalBroker, request: &LocalApprovalRequest) -> PasswordOutcome {
+fn decide_password(
+    broker: &LocalBroker,
+    request: &LocalApprovalRequest,
+    peer: &UnixStream,
+) -> PasswordOutcome {
     let _guard = broker.prompt_lock.lock().unwrap();
-    prompt_password_gui(broker, request)
+    prompt_password_gui(broker, request, peer)
 }
 
 fn send_reply(stream: &mut UnixStream, reply: &Reply<'_>) {
@@ -289,7 +323,7 @@ fn handle_connection(mut stream: UnixStream, broker: Arc<LocalBroker>) {
             );
             return;
         }
-        match decide_password(&broker, &request) {
+        match decide_password(&broker, &request, &stream) {
             PasswordOutcome::Password(password) => {
                 broker.log("askpass decision=password");
                 send_reply(
@@ -330,7 +364,7 @@ fn handle_connection(mut stream: UnixStream, broker: Arc<LocalBroker>) {
         "request host={} launcher={} target={} command={:?}",
         request.host, request.launcher, request.target, request.command
     ));
-    let decision = decide(&broker, &request);
+    let decision = decide(&broker, &request, &stream);
     broker.log(&format!("decision={decision} target={}", request.target));
     let (decision_name, error) = if decision.starts_with("unavailable:") {
         ("unavailable", Some(decision.clone()))
