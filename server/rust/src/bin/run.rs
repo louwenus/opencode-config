@@ -61,29 +61,43 @@ fn main() {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| "/".to_string())
     });
-    let mut started_in = PathBuf::from(&requested);
-    if env::set_current_dir(&started_in).is_err() {
-        started_in = PathBuf::from("/home/llm");
-        if let Err(error) = env::set_current_dir(&started_in) {
+    let llm_home = home_for(LLM_USER).unwrap_or_else(|| "/home/llm".to_string());
+    if env::var_os("OPENCODE_SESSION_MAPPING_FAILED").is_some() {
+        env::remove_var("OPENCODE_SESSION_MAPPING_FAILED");
+        let fallback = PathBuf::from(&llm_home);
+        if let Err(error) = env::set_current_dir(&fallback) {
             eprintln!(
                 "opencode: cannot change to {}: {error}",
-                started_in.display()
+                fallback.display()
             );
             std::process::exit(1);
         }
-    }
-    let readable = CString::new(".")
-        .ok()
-        .map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) } == 0)
-        .unwrap_or(false);
-    if !readable {
-        eprintln!(
-            "opencode: warning: {} is not readable by llm; starting in /home/llm.\n\
-             opencode: use 'sudo -u {}' for files owned by the launcher.",
-            started_in.display(),
-            info.user
-        );
-        let _ = env::set_current_dir("/home/llm");
+    } else {
+        let mut started_in = PathBuf::from(&requested);
+        if env::set_current_dir(&started_in).is_err() {
+            started_in = PathBuf::from(&llm_home);
+            if let Err(error) = env::set_current_dir(&started_in) {
+                eprintln!(
+                    "opencode: cannot change to {}: {error}",
+                    started_in.display()
+                );
+                std::process::exit(1);
+            }
+        }
+        let readable = CString::new(".")
+            .ok()
+            .map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) } == 0)
+            .unwrap_or(false);
+        if !readable {
+            eprintln!(
+                "opencode: warning: {} is not readable by llm; starting in {}.\n\
+                 opencode: use 'sudo -u {}' for files owned by the launcher.",
+                started_in.display(),
+                llm_home,
+                info.user
+            );
+            let _ = env::set_current_dir(&llm_home);
+        }
     }
 
     env::set_var("OPENCODE_LAUNCHER_FILE", &launcher_file);

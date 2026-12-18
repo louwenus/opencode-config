@@ -76,8 +76,12 @@ backup_if_exists() {
 }
 
 install_file() {
-    local src="$1" dst="$2" mode="$3" owner="${4:-root}" group="${5:-root}"
-    backup_if_exists "$dst"
+    local src="$1" dst="$2" mode="$3" owner="${4:-root}" group="${5:-root}" backup="${6:-yes}"
+    if [ "$backup" = yes ]; then
+        backup_if_exists "$dst"
+    else
+        log "skipping backup of $dst (rebuild from repo history instead)"
+    fi
     run_root "remove any old $dst" rm -f "$dst"
     run_root "install $dst" install -D -m "$mode" -o "$owner" -g "$group" "$src" "$dst"
     log "installed $dst"
@@ -158,7 +162,7 @@ build_rust() {
     else
         CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --manifest-path "$RUST/Cargo.toml"
     fi
-    for binary in opencode-launcher opencode-broker opencode-local-broker opencode-gui opencode-askpass-client opencode-run opencode-session-run opencode-sudo; do
+    for binary in opencode-launcher opencode-broker opencode-local-broker opencode-gui opencode-askpass-client opencode-run opencode-session-run opencode-sudo opencode-tunnel-daemon; do
         if [ ! -x "$BIN_DIR/$binary" ]; then
             log "ERROR: build did not produce $binary"
             exit 1
@@ -229,20 +233,29 @@ else
 fi
 
 # --- build as the invoking user, install with sudo -----------------------
-log "why: the launcher, distant broker, local broker, native GUI dialog, askpass client, run helper, session helper and sudo shim are Rust programs"
+log "why: the launcher, distant broker, local broker, native GUI dialog, tunnel daemon, askpass client, run helper, session helper and sudo shim are Rust programs"
 build_rust
 
 install_file "$BIN_DIR/opencode-launcher" /usr/local/bin/opencode 0755 root root
 install_file "$BIN_DIR/opencode-broker" /usr/local/lib/opencode/broker 0755 root root
 install_file "$BIN_DIR/opencode-local-broker" /usr/local/lib/opencode/local-broker 0755 root root
 install_file "$BIN_DIR/opencode-gui" /usr/local/lib/opencode/opencode-gui 0755 root root
+install_file "$BIN_DIR/opencode-tunnel-daemon" /usr/local/lib/opencode/tunnel-daemon 0755 root root
 install_file "$BIN_DIR/opencode-askpass-client" /usr/local/lib/opencode/askpass-client 0755 root root
 install_file "$BIN_DIR/opencode-run" /usr/local/lib/opencode/run-opencode 0755 root root
 # Setuid root: validates the launching user/cwd, creates a private mount
 # namespace with an ID-mapped view of a directory under the launcher's home,
-# then drops to llm before execing run-opencode.
-install_file "$BIN_DIR/opencode-session-run" /usr/local/lib/opencode/session-run 4755 root root
+# then drops to llm before execing run-opencode. Never keep backups of this
+# setuid binary; rebuild from repo history if an older version is needed.
+if run_root "check for old session-run backups" sh -c '[ -d /var/backups/opencode ] && find /var/backups/opencode -type f -name session-run -print -quit | grep -q .'; then
+    run_root "remove old setuid session-run backups" sh -c 'find /var/backups/opencode -type f -name session-run -delete'
+fi
+install_file "$BIN_DIR/opencode-session-run" /usr/local/lib/opencode/session-run 4755 root root no
 run_root "ensure setuid bit on session-run" chmod 4755 /usr/local/lib/opencode/session-run
+if ! run_root "verify session-run root:root 4755" sh -c 'set -- $(stat -c "%U:%G %a" /usr/local/lib/opencode/session-run); [ "$1" = "root:root" ] && [ "$2" = "4755" ]'; then
+    log "error: session-run is not root:root 4755; setuid helper installation failed"
+    exit 1
+fi
 if findmnt -no OPTIONS -T /usr/local/lib/opencode 2>/dev/null | tr ',' '\n' | grep -qx nosuid; then
     log "WARNING: /usr/local/lib/opencode is mounted nosuid; setuid session-run will not work"
 fi

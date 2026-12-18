@@ -43,3 +43,7 @@ path = "src/bin/askpass_client.rs"
 [[bin]]
 name = "opencode-gui"
 path = "src/bin/gui.rs"
+
+[[bin]]
+name = "opencode-tunnel-daemon"
+path = "src/bin/tunnel_daemon.rs"

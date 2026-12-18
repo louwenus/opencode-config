@@ -1,10 +1,10 @@
 //! OpenCode sudo shim.
 //!
-//! The llm agent calls this instead of /usr/bin/sudo. It forwards the request
-//! to the per-session broker running as the human who launched OpenCode; the
-//! broker shows the exact command and asks for approval, then enforces the
-//! target/authentication rules (launcher directly; root or another account
-//! allowed by the launcher's real sudo rules).
+//! The llm agent calls this instead of /usr/bin/sudo. It is deliberately dumb:
+//! it forwards the raw argument vector and environment to the per-session
+//! broker running as the human who launched OpenCode. The broker parses sudo
+//! options, shows the exact command/workdir and asks for approval, then
+//! enforces the target/authentication rules.
 use opencode_llm::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,168 +15,17 @@ use std::process::exit;
 
 const ENV_FILE: &str = "OPENCODE_LAUNCHER_FILE";
 
-const REFUSE: &[&str] = &[
-    "-i", "--login", "-s", "--shell", "-l", "--list", "-v", "--validate",
-    "-k", "--reset-timestamp", "-K", "--remove-timestamp", "-e", "--edit",
-    "-g", "--group", "-h", "--host", "-r", "--role", "-t", "--type",
-    "-U", "--other-user", "-C", "--close-from", "-R", "--chroot",
-    "-P", "--preserve-groups",
-];
-
 fn die(msg: &str) -> ! {
     eprintln!("sudo: {msg}");
     exit(1);
 }
 
-fn refused(arg: &str) -> bool {
-    if REFUSE.contains(&arg) {
-        return true;
-    }
-    REFUSE.iter().any(|opt| {
-        opt.starts_with("--") && arg.starts_with(&format!("{opt}="))
-    })
-}
-
-#[derive(Default)]
-struct Parsed {
-    target: Option<String>,
-    options: Vec<String>,
-    env: Option<HashMap<String, String>>,
-    preserve_env: bool,
-    non_interactive: bool,
-    prompt: Option<String>,
-    background: bool,
-    no_tty: bool,
-    chdir: Option<String>,
-    command: Vec<String>,
-}
-
-fn parse_args(argv: &[String]) -> Parsed {
-    let mut parsed = Parsed::default();
-    let mut i = 0;
-    while i < argv.len() {
-        let arg = argv[i].as_str();
-        if arg == "--" {
-            parsed.command = argv[i + 1..].to_vec();
-            return parsed;
-        }
-        if arg == "-u" || arg == "--user" {
-            if i + 1 >= argv.len() {
-                die(&format!("{arg} needs a value"));
-            }
-            parsed.target = Some(argv[i + 1].clone());
-            i += 2;
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--user=") {
-            parsed.target = Some(value.to_string());
-            i += 1;
-            continue;
-        }
-        if arg == "-n" || arg == "--non-interactive" {
-            parsed.non_interactive = true;
-            i += 1;
-            continue;
-        }
-        if arg == "-p" || arg == "--prompt" {
-            if i + 1 >= argv.len() {
-                die(&format!("{arg} needs a value"));
-            }
-            parsed.prompt = Some(argv[i + 1].clone());
-            i += 2;
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--prompt=") {
-            parsed.prompt = Some(value.to_string());
-            i += 1;
-            continue;
-        }
-        if arg == "-A" || arg == "--askpass" || arg == "-S" || arg == "--stdin" {
-            i += 1;
-            continue;
-        }
-        if arg == "-D" || arg == "--chdir" {
-            if i + 1 >= argv.len() {
-                die(&format!("{arg} needs a value"));
-            }
-            parsed.chdir = Some(argv[i + 1].clone());
-            i += 2;
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--chdir=") {
-            parsed.chdir = Some(value.to_string());
-            i += 1;
-            continue;
-        }
-        if arg == "-b" || arg == "--background" {
-            parsed.background = true;
-            i += 1;
-            continue;
-        }
-        if arg == "-T" || arg == "--command-timeout" {
-            // sudo's -T takes a timeout value; the broker does not enforce it,
-            // but consume the value so the command is parsed cleanly.
-            if i + 1 >= argv.len() {
-                die(&format!("{arg} needs a value"));
-            }
-            i += 2;
-            continue;
-        }
-        if arg.starts_with("--command-timeout=") {
-            i += 1;
-            continue;
-        }
-        if arg == "--no-tty" {
-            parsed.no_tty = true;
-            i += 1;
-            continue;
-        }
-        if arg == "-E" || arg == "--preserve-env" {
-            parsed.preserve_env = true;
-            parsed.env = Some(env::vars().collect());
-            i += 1;
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--preserve-env=") {
-            parsed.preserve_env = true;
-            let names: Vec<&str> = value.split(',').filter(|n| !n.is_empty()).collect();
-            let mut selected = HashMap::new();
-            for (key, val) in env::vars() {
-                if names.contains(&key.as_str()) {
-                    selected.insert(key, val);
-                }
-            }
-            parsed.env = Some(selected);
-            i += 1;
-            continue;
-        }
-        if refused(arg) {
-            die(&format!("option {arg} is not supported by the OpenCode sudo shim"));
-        }
-        if arg.starts_with('-') && arg != "-" {
-            parsed.options.push(arg.to_string());
-            i += 1;
-            continue;
-        }
-        parsed.command = argv[i..].to_vec();
-        return parsed;
-    }
-    die("no command given");
-}
-
 #[derive(Serialize)]
 struct Request<'a> {
     token: &'a str,
-    target: &'a str,
-    command: &'a [String],
-    options: &'a [String],
+    args: &'a [String],
     cwd: String,
-    env: Option<HashMap<String, String>>,
-    preserve_env: bool,
-    non_interactive: bool,
-    prompt: Option<String>,
-    background: bool,
-    no_tty: bool,
+    env: &'a HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -193,35 +42,19 @@ fn main() {
     if launcher_file.is_empty() || !std::path::Path::new(&launcher_file).is_file() {
         die("no OpenCode launcher session; privileged commands are disabled");
     }
-    let info = load_launcher(&launcher_file).unwrap_or_else(|e| die(&format!("cannot read launcher metadata: {e}")));
+    let info = load_launcher(&launcher_file)
+        .unwrap_or_else(|e| die(&format!("cannot read launcher metadata: {e}")));
 
-    let mut parsed = parse_args(&env::args().skip(1).collect::<Vec<_>>());
-    let target = match parsed.target.as_deref() {
-        None | Some("root") => "root".to_string(),
-        Some(name) if valid_target_user(name) => name.to_string(),
-        Some(name) => die(&format!("invalid sudo target user: {name:?}")),
-    };
-    if parsed.command.is_empty() {
-        die("no command given");
-    }
-
-    let cwd = parsed.chdir.take().unwrap_or_else(|| {
-        env::current_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "/".to_string())
-    });
+    let args: Vec<String> = env::args().skip(1).collect();
+    let cwd = env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "/".to_string());
+    let environment: HashMap<String, String> = env::vars().collect();
     let request = Request {
         token: &info.token,
-        target: &target,
-        command: &parsed.command,
-        options: &parsed.options,
+        args: &args,
         cwd,
-        env: parsed.env,
-        preserve_env: parsed.preserve_env,
-        non_interactive: parsed.non_interactive,
-        prompt: parsed.prompt,
-        background: parsed.background,
-        no_tty: parsed.no_tty,
+        env: &environment,
     };
 
     let stream = UnixStream::connect(&info.socket).unwrap_or_else(|e| {

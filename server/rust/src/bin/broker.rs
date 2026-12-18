@@ -23,24 +23,178 @@ use std::time::Duration;
 #[derive(Deserialize)]
 struct Request {
     token: String,
-    target: String,
-    command: Vec<String>,
     #[serde(default)]
-    options: Vec<String>,
+    args: Vec<String>,
     #[serde(default)]
     cwd: String,
     #[serde(default)]
-    env: Option<HashMap<String, String>>,
-    #[serde(default)]
-    preserve_env: bool,
-    #[serde(default)]
-    non_interactive: bool,
-    #[serde(default)]
+    env: HashMap<String, String>,
+}
+
+const REFUSE: &[&str] = &[
+    "-i", "--login", "-s", "--shell", "-l", "--list", "-v", "--validate",
+    "-k", "--reset-timestamp", "-K", "--remove-timestamp", "-e", "--edit",
+    "-g", "--group", "-h", "--host", "-r", "--role", "-t", "--type",
+    "-U", "--other-user", "-C", "--close-from", "-R", "--chroot",
+    "-P", "--preserve-groups",
+];
+
+fn refused(arg: &str) -> bool {
+    if REFUSE.contains(&arg) {
+        return true;
+    }
+    REFUSE.iter().any(|opt| {
+        opt.starts_with("--") && arg.starts_with(&format!("{opt}="))
+    })
+}
+
+#[derive(Default)]
+struct ParsedSudo {
+    target: Option<String>,
+    command: Vec<String>,
+    chdir: Option<String>,
     prompt: Option<String>,
-    #[serde(default)]
+    preserve_env: bool,
+    preserve_only: Option<Vec<String>>,
+    non_interactive: bool,
     background: bool,
-    #[serde(default)]
     no_tty: bool,
+}
+
+impl ParsedSudo {
+    fn env_overrides(&self, env: &HashMap<String, String>) -> Option<HashMap<String, String>> {
+        if !self.preserve_env {
+            return None;
+        }
+        match &self.preserve_only {
+            None => Some(env.clone()),
+            Some(names) => {
+                let mut selected = HashMap::new();
+                for key in names {
+                    if let Some(value) = env.get(key) {
+                        selected.insert(key.clone(), value.clone());
+                    }
+                }
+                Some(selected)
+            }
+        }
+    }
+}
+
+fn parse_sudo_args(argv: &[String]) -> Result<ParsedSudo, String> {
+    let mut parsed = ParsedSudo::default();
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if arg == "--" {
+            parsed.command = argv[i + 1..].to_vec();
+            if parsed.command.is_empty() {
+                return Err("no command given".to_string());
+            }
+            return Ok(parsed);
+        }
+        if arg == "-u" || arg == "--user" {
+            let value = argv
+                .get(i + 1)
+                .ok_or_else(|| format!("{arg} needs a value"))?;
+            parsed.target = Some(value.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--user=") {
+            parsed.target = Some(value.to_string());
+            i += 1;
+            continue;
+        }
+        if arg == "-n" || arg == "--non-interactive" {
+            parsed.non_interactive = true;
+            i += 1;
+            continue;
+        }
+        if arg == "-p" || arg == "--prompt" {
+            let value = argv
+                .get(i + 1)
+                .ok_or_else(|| format!("{arg} needs a value"))?;
+            parsed.prompt = Some(value.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--prompt=") {
+            parsed.prompt = Some(value.to_string());
+            i += 1;
+            continue;
+        }
+        if arg == "-A" || arg == "--askpass" || arg == "-S" || arg == "--stdin" {
+            i += 1;
+            continue;
+        }
+        if arg == "-D" || arg == "--chdir" {
+            let value = argv
+                .get(i + 1)
+                .ok_or_else(|| format!("{arg} needs a value"))?;
+            parsed.chdir = Some(value.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--chdir=") {
+            parsed.chdir = Some(value.to_string());
+            i += 1;
+            continue;
+        }
+        if arg == "-b" || arg == "--background" {
+            parsed.background = true;
+            i += 1;
+            continue;
+        }
+        if arg == "-T" || arg == "--command-timeout" {
+            if i + 1 >= argv.len() {
+                return Err(format!("{arg} needs a value"));
+            }
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--command-timeout=") {
+            i += 1;
+            continue;
+        }
+        if arg == "--no-tty" {
+            parsed.no_tty = true;
+            i += 1;
+            continue;
+        }
+        if arg == "-E" || arg == "--preserve-env" {
+            parsed.preserve_env = true;
+            parsed.preserve_only = None;
+            i += 1;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--preserve-env=") {
+            parsed.preserve_env = true;
+            parsed.preserve_only = Some(
+                value
+                    .split(',')
+                    .filter(|name| !name.is_empty())
+                    .map(|name| name.to_string())
+                    .collect(),
+            );
+            i += 1;
+            continue;
+        }
+        if arg == "-H" || arg == "--set-home" {
+            // Harmless sudo default; the broker already chooses a valid cwd.
+            i += 1;
+            continue;
+        }
+        if refused(arg) {
+            return Err(format!("option {arg} is not supported by the OpenCode sudo shim"));
+        }
+        if arg.starts_with('-') && arg != "-" {
+            return Err(format!("option {arg} is not supported by the OpenCode sudo shim"));
+        }
+        parsed.command = argv[i..].to_vec();
+        return Ok(parsed);
+    }
+    Err("no command given".to_string())
 }
 
 #[derive(Serialize)]
@@ -89,13 +243,11 @@ impl Session {
             .insert(target.to_string(), now_secs() + CACHE_SECONDS);
     }
 
-    fn backend_env(&self, request: &Request) -> HashMap<String, String> {
+    fn backend_env(&self, overrides: Option<&HashMap<String, String>>) -> HashMap<String, String> {
         let mut env: HashMap<String, String> = std::env::vars().collect();
-        if request.preserve_env {
-            if let Some(requested) = &request.env {
-                for (key, value) in requested {
-                    env.insert(key.clone(), value.clone());
-                }
+        if let Some(requested) = overrides {
+            for (key, value) in requested {
+                env.insert(key.clone(), value.clone());
             }
         }
         env.insert("SUDO_ASKPASS".to_string(), self.askpass.clone());
@@ -166,9 +318,12 @@ type ExecPlan = (Vec<String>, String, HashMap<String, String>);
 
 fn build_argv(
     session: &Session,
-    request: &Request,
+    target: &str,
+    command: &[String],
+    preserve_env: bool,
+    non_interactive: bool,
+    env_overrides: Option<&HashMap<String, String>>,
 ) -> Result<ExecPlan, String> {
-    let target = request.target.as_str();
     if !valid_target_user(target) {
         return Err("invalid target".to_string());
     }
@@ -179,19 +334,10 @@ fn build_argv(
     if target == launcher {
         // The broker already runs as the launcher, so no escalation is needed;
         // the approval step above still applies.
-        let filtered: Vec<String> = request
-            .options
-            .iter()
-            .filter(|option| !matches!(option.as_str(), "-H" | "--set-home"))
-            .cloned()
-            .collect();
-        if !filtered.is_empty() {
-            return Err("sudo options are not supported when targeting the launcher".to_string());
-        }
         return Ok((
-            request.command.clone(),
+            command.to_vec(),
             target.to_string(),
-            session.backend_env(request),
+            session.backend_env(env_overrides),
         ));
     }
 
@@ -200,10 +346,10 @@ fn build_argv(
     // decides whether the launcher may escalate to this target and handles any
     // required authentication via askpass.
     let mut auth_flags: Vec<String> = vec!["-A".to_string()];
-    if request.non_interactive {
+    if non_interactive {
         auth_flags.push("-n".to_string());
     }
-    if request.preserve_env {
+    if preserve_env {
         auth_flags.push("-E".to_string());
     }
 
@@ -218,10 +364,13 @@ fn build_argv(
         argv.push(target.to_string());
     }
     argv.extend(auth_flags);
-    argv.extend(request.options.clone());
-    argv.extend(request.command.clone());
+    argv.extend(command.iter().cloned());
 
-    Ok((argv, target.to_string(), session.backend_env(request)))
+    Ok((
+        argv,
+        target.to_string(),
+        session.backend_env(env_overrides),
+    ))
 }
 
 fn spawn_command(
@@ -252,6 +401,80 @@ fn spawn_command(
         command.stderr(Stdio::piped());
     }
     command.spawn()
+}
+
+fn escape_preview(value: &str, limit: usize) -> (String, bool) {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in value.chars() {
+        if count >= limit {
+            truncated = true;
+            break;
+        }
+        let piece = match ch {
+            '\\' => "\\\\".to_string(),
+            '\n' => "\\n".to_string(),
+            '\r' => "\\r".to_string(),
+            '\t' => "\\t".to_string(),
+            c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+            c => c.to_string(),
+        };
+        out.push_str(&piece);
+        count += 1;
+    }
+    if truncated {
+        out.push('…');
+    }
+    (out, truncated)
+}
+
+fn approval_warning(
+    preserve_env: bool,
+    env_overrides: Option<&HashMap<String, String>>,
+) -> Option<String> {
+    if !preserve_env {
+        return None;
+    }
+    const MAX_WARNING_CHARS: usize = 4096;
+    const MAX_FIELD_CHARS: usize = 200;
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(
+        "Warning: -E/--preserve-env adds environment overrides not interpreted by the broker:"
+            .to_string(),
+    );
+    let mut used: usize = lines[0].chars().count();
+    let mut truncated = false;
+    match env_overrides {
+        Some(env) if !env.is_empty() => {
+            let mut entries: Vec<(&String, &String)> = env.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let total = entries.len();
+            for (index, (key, value)) in entries.into_iter().enumerate() {
+                let (key_escaped, _) = escape_preview(key, MAX_FIELD_CHARS);
+                let (value_escaped, _) = escape_preview(value, MAX_FIELD_CHARS);
+                let line = format!("  {key_escaped}={value_escaped}");
+                let line_chars = line.chars().count() + 1;
+                if used + line_chars > MAX_WARNING_CHARS {
+                    lines.push(format!(
+                        "  ... (warning truncated; {} more variable(s))",
+                        total - index
+                    ));
+                    truncated = true;
+                    break;
+                }
+                used += line_chars;
+                lines.push(line);
+            }
+        }
+        _ => lines.push("  (no matching variables present)".to_string()),
+    }
+    let _ = truncated;
+    if lines.len() == 1 {
+        Some(lines[0].clone())
+    } else {
+        Some(lines.join("\n"))
+    }
 }
 
 fn prompt_gui(
@@ -472,6 +695,7 @@ fn ask(
     target: &str,
     command: &str,
     extra: Option<&str>,
+    force_prompt: bool,
     non_interactive: bool,
     no_tty: bool,
 ) -> String {
@@ -486,7 +710,7 @@ fn ask(
         session.log(&format!("test: approved target={target}"));
         return "approve".to_string();
     }
-    if session.approved(target) {
+    if !force_prompt && session.approved(target) {
         session.log(&format!("auto-approved target={target} (10 min window)"));
         return "approve".to_string();
     }
@@ -498,7 +722,9 @@ fn ask(
     }
     if let Some(decision) = query_local_broker(session, target, command, extra) {
         if decision == "accept10" {
-            session.remember(target);
+            if !force_prompt {
+                session.remember(target);
+            }
             session.log(&format!(
                 "approved target={target} for 10 min (local broker)"
             ));
@@ -527,7 +753,9 @@ fn ask(
         None => prompt_tty(session, target, command, extra),
     };
     if result == "accept10" {
-        session.remember(target);
+        if !force_prompt {
+            session.remember(target);
+        }
         session.log(&format!("approved target={target} for 10 min"));
         "approve".to_string()
     } else {
@@ -578,50 +806,87 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
         reply_error(&mut stream, "invalid session token");
         return;
     }
-    if !valid_target_user(&request.target) {
-        reply_error(&mut stream, "invalid target");
-        return;
-    }
-    if request.command.is_empty() {
+    let parsed = match parse_sudo_args(&request.args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            reply_error(&mut stream, &error);
+            return;
+        }
+    };
+    let target = match parsed.target.as_deref() {
+        None | Some("root") => "root".to_string(),
+        Some(name) if valid_target_user(name) => name.to_string(),
+        Some(name) => {
+            reply_error(&mut stream, &format!("invalid sudo target user: {name:?}"));
+            return;
+        }
+    };
+    if parsed.command.is_empty() {
         reply_error(&mut stream, "empty command");
         return;
     }
-    let (argv, _target, env) = match build_argv(&session, &request) {
+    let env_overrides = parsed.env_overrides(&request.env);
+    let preserve_env = parsed.preserve_env;
+    let (argv, _target, env) = match build_argv(
+        &session,
+        &target,
+        &parsed.command,
+        preserve_env,
+        parsed.non_interactive,
+        env_overrides.as_ref(),
+    ) {
         Ok(value) => value,
         Err(error) => {
             reply_error(&mut stream, &error);
             return;
         }
     };
-    let command_text = shell_join(&request.command);
-    let workdir = command_workdir(&request.cwd, &session.info.user);
-    if request.cwd.is_empty() || workdir != Path::new(&request.cwd) {
+    let command_text = shell_join(&parsed.command);
+    let requested_cwd = parsed
+        .chdir
+        .clone()
+        .unwrap_or_else(|| request.cwd.clone());
+    let workdir = command_workdir(&requested_cwd, &session.info.user);
+    if requested_cwd.is_empty() || workdir != Path::new(&requested_cwd) {
         session.log(&format!(
             "using working directory {} (requested {:?})",
             workdir.display(),
-            request.cwd
+            requested_cwd
         ));
     }
-    let extra = request.prompt.as_deref();
+    let warning = approval_warning(preserve_env, env_overrides.as_ref());
+    let mut extras: Vec<String> = vec![format!("workdir: {}", workdir.display())];
+    if let Some(prompt) = parsed.prompt.as_deref().filter(|value| !value.is_empty()) {
+        extras.push(prompt.to_string());
+    }
+    if let Some(warning) = &warning {
+        extras.push(warning.clone());
+        session.log(&format!("approval warning: {warning:?}"));
+    }
+    let combined_extra = extras.join("\n\n");
+    let extra = Some(combined_extra.as_str());
     session.log(&format!(
-        "request target={} command={:?}",
-        request.target, command_text
+        "request target={} workdir={} command={:?}",
+        target,
+        workdir.display(),
+        command_text
     ));
     let decision = ask(
         &session,
-        &request.target,
+        &target,
         &command_text,
         extra,
-        request.non_interactive,
-        request.no_tty,
+        warning.is_some(),
+        parsed.non_interactive,
+        parsed.no_tty,
     );
     if decision != "approve" {
-        session.log(&format!("denied target={}", request.target));
+        session.log(&format!("denied target={target}"));
         reply_error(&mut stream, "denied by the launcher");
         return;
     }
 
-    if request.background {
+    if parsed.background {
         match spawn_command(&argv, &env, &workdir, true) {
             Ok(_child) => {
                 let _ = send_line(

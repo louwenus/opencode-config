@@ -35,6 +35,7 @@ LOCAL_BROKER_BIN="$HOME/.local/bin/opencode-local-broker"
 LOCAL_GUI_BIN="$HOME/.local/bin/opencode-gui"
 LOCAL_BROKER_ENSURE="$HOME/.local/bin/opencode-local-broker-ensure"
 LOCAL_BROKER_TUNNEL="$HOME/.local/bin/opencode-local-broker-tunnel"
+LOCAL_TUNNEL_DAEMON_BIN="$HOME/.local/bin/opencode-tunnel-daemon"
 LOCAL_BROKER_CONF="$DEST/local-broker.conf"
 REMOTE_SOCKET=""
 REMOTE_SETUP=yes

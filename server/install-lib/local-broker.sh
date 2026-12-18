@@ -10,27 +10,30 @@ setup_local_broker() {
     mkdir -p "$HOME/.local/bin" "$LOCAL_BROKER_STATE"
     chmod 700 "$LOCAL_BROKER_STATE"
 
-    local built="" built_gui=""
+    local built="" built_gui="" built_tunnel=""
     local target_dir="${OPENCODE_LLM_TARGET_DIR:-$HOME/.cache/opencode-llm/target}"
     if have cargo && [ -f "$SCRIPT_DIR/server/rust/Cargo.toml" ]; then
-        log "building local broker and native dialog helper (opencode-local-broker, opencode-gui)"
+        log "building local broker, native dialog helper and tunnel daemon (opencode-local-broker, opencode-gui, opencode-tunnel-daemon)"
         if CARGO_TARGET_DIR="$target_dir" cargo build --release --quiet \
             --manifest-path "$SCRIPT_DIR/server/rust/Cargo.toml" \
-            --bin opencode-local-broker --bin opencode-gui; then
+            --bin opencode-local-broker --bin opencode-gui --bin opencode-tunnel-daemon; then
             built="$target_dir/release/opencode-local-broker"
             built_gui="$target_dir/release/opencode-gui"
+            built_tunnel="$target_dir/release/opencode-tunnel-daemon"
         else
-            warn "cargo build of the local broker/GUI failed"
+            warn "cargo build of the local broker/GUI/tunnel daemon failed"
         fi
     fi
     local item name dst src dst_src
     for item in \
         "opencode-local-broker|$LOCAL_BROKER_BIN|/usr/local/lib/opencode/local-broker" \
-        "opencode-gui|$LOCAL_GUI_BIN|/usr/local/lib/opencode/opencode-gui"; do
+        "opencode-gui|$LOCAL_GUI_BIN|/usr/local/lib/opencode/opencode-gui" \
+        "opencode-tunnel-daemon|$LOCAL_TUNNEL_DAEMON_BIN|/usr/local/lib/opencode/tunnel-daemon"; do
         IFS='|' read -r name dst dst_src <<<"$item"
         src=""
         [ "$name" = "opencode-local-broker" ] && src="$built"
         [ "$name" = "opencode-gui" ] && src="$built_gui"
+        [ "$name" = "opencode-tunnel-daemon" ] && src="$built_tunnel"
         if [ -n "$src" ] && [ -x "$src" ]; then
             install -m 0755 "$src" "$dst"
             log "installed $dst"

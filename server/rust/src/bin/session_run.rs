@@ -20,7 +20,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -32,6 +32,11 @@ const OPEN_TREE_CLONE: libc::c_uint = 1;
 const OPEN_TREE_CLOEXEC: libc::c_uint = libc::O_CLOEXEC as libc::c_uint;
 const MOUNT_ATTR_IDMAP: u64 = 0x0010_0000;
 const MOVE_MOUNT_F_EMPTY_PATH: libc::c_uint = 0x0000_0004;
+const MOVE_MOUNT_T_EMPTY_PATH: libc::c_uint = 0x0000_0040;
+const FSOPEN_CLOEXEC: libc::c_uint = 1;
+const FSMOUNT_CLOEXEC: libc::c_uint = 1;
+const FSCONFIG_SET_STRING: libc::c_uint = 1;
+const FSCONFIG_CMD_CREATE: libc::c_uint = 6;
 
 #[repr(C)]
 struct MountAttr {
@@ -80,6 +85,11 @@ fn validate_caller() -> Result<Caller, String> {
         .ok_or_else(|| format!("unknown service account '{LLM_USER}'"))?;
     let (llm_uid, llm_gid) = llm_ids()
         .ok_or_else(|| format!("service account '{LLM_USER}' does not exist"))?;
+    if llm_uid == 0 || llm_gid == 0 {
+        return Err(format!(
+            "refusing to use service account '{LLM_USER}' with UID/GID 0"
+        ));
+    }
     let llm_shell = if llm_pw.shell.is_empty() {
         "/bin/sh".to_string()
     } else {
@@ -109,57 +119,44 @@ fn validate_caller() -> Result<Caller, String> {
 
 struct ParsedArgs {
     cwd: PathBuf,
+    run_args: Vec<OsString>,
 }
 
 fn parse_args(args: &[OsString]) -> Result<ParsedArgs, String> {
-    let mut launcher_file: Option<OsString> = None;
-    let mut real: Option<OsString> = None;
     let mut cwd: Option<OsString> = None;
-    let mut lib: Option<OsString> = None;
+    let mut run_args: Option<Vec<OsString>> = None;
     let mut i = 0usize;
     while i < args.len() {
         let Some(arg) = args[i].to_str() else {
-            return Err("non-UTF-8 option before --".to_string());
+            return Err("non-UTF-8 argument before --".to_string());
         };
         if arg == "--" {
+            run_args = Some(args[i + 1..].to_vec());
             break;
         }
-        let slot = match arg {
-            "--launcher-file" => &mut launcher_file,
-            "--real" => &mut real,
-            "--cwd" => &mut cwd,
-            "--lib" => &mut lib,
-            other => return Err(format!("unexpected argument before --: {other}")),
-        };
-        if slot.is_some() {
-            return Err(format!("duplicate option {arg}"));
+        if arg == "--cwd" {
+            if cwd.is_some() {
+                return Err("duplicate option --cwd".to_string());
+            }
+            let value = args
+                .get(i + 1)
+                .cloned()
+                .ok_or_else(|| "--cwd needs a value".to_string())?;
+            cwd = Some(value);
+            i += 2;
+            continue;
         }
-        let value = args
-            .get(i + 1)
-            .cloned()
-            .ok_or_else(|| format!("{arg} needs a value"))?;
-        *slot = Some(value);
-        i += 2;
-    }
-    let launcher_file = launcher_file.ok_or_else(|| "missing --launcher-file".to_string())?;
-    if launcher_file.is_empty() {
-        return Err("empty --launcher-file".to_string());
-    }
-    let real = real.ok_or_else(|| "missing --real".to_string())?;
-    if real.is_empty() {
-        return Err("empty --real".to_string());
+        return Err(format!("unexpected session-run argument: {arg}"));
     }
     let cwd = cwd.ok_or_else(|| "missing --cwd".to_string())?;
     if cwd.is_empty() {
         return Err("empty --cwd".to_string());
     }
-    if let Some(value) = &lib {
-        if value.is_empty() {
-            return Err("empty --lib".to_string());
-        }
-    }
+    let run_args = run_args
+        .ok_or_else(|| "missing -- before run-opencode arguments".to_string())?;
     Ok(ParsedArgs {
         cwd: PathBuf::from(cwd),
+        run_args,
     })
 }
 
@@ -434,9 +431,10 @@ fn validate_target(caller: &Caller, requested_cwd: &Path) -> Result<Target, Pref
     })
 }
 
-fn open_target_fd(target: &Target) -> Result<OwnedFd, String> {
+fn open_target_fds(target: &Target) -> Result<(OwnedFd, OwnedFd), String> {
     let home_fd = open_dir_nofollow(&target.home)?;
-    walk_below(home_fd.as_raw_fd(), &target.relative)
+    let project_fd = walk_below(home_fd.as_raw_fd(), &target.relative)?;
+    Ok((home_fd, project_fd))
 }
 
 fn setup_private_mount_namespace() -> Result<(), String> {
@@ -499,63 +497,136 @@ fn create_idmapped_tree(caller: &Caller, project_fd: RawFd) -> Result<OwnedFd, S
     Ok(tree_fd)
 }
 
-fn attach_mount(target: &Target, tree_fd: OwnedFd) -> Result<(), String> {
-    let source = CString::new("tmpfs").expect("tmpfs");
+fn create_tmpfs_mount() -> Result<OwnedFd, String> {
     let fstype = CString::new("tmpfs").expect("tmpfs");
-    let options = CString::new("mode=0755,size=1m").expect("tmpfs options");
-    let home_c = c_path(&target.home)?;
-    let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    let fs_ret = unsafe { libc::syscall(libc::SYS_fsopen, fstype.as_ptr(), FSOPEN_CLOEXEC) };
+    if fs_ret < 0 {
+        return Err(os_error("fsopen(tmpfs)"));
+    }
+    let fs_fd = unsafe { OwnedFd::from_raw_fd(fs_ret as RawFd) };
+    let set_string = |key: &str, value: &str| -> Result<(), String> {
+        let key = CString::new(key).map_err(|_| "invalid fsconfig key".to_string())?;
+        let value = CString::new(value).map_err(|_| "invalid fsconfig value".to_string())?;
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_fsconfig,
+                fs_fd.as_raw_fd() as libc::c_int,
+                FSCONFIG_SET_STRING,
+                key.as_ptr(),
+                value.as_ptr(),
+                0,
+            )
+        };
+        if rc < 0 {
+            return Err(os_error("fsconfig(tmpfs)"));
+        }
+        Ok(())
+    };
+    set_string("mode", "0755")?;
+    set_string("size", "1m")?;
     let rc = unsafe {
-        libc::mount(
-            source.as_ptr(),
-            home_c.as_ptr(),
-            fstype.as_ptr(),
-            flags,
-            options.as_ptr() as *const libc::c_void,
+        libc::syscall(
+            libc::SYS_fsconfig,
+            fs_fd.as_raw_fd() as libc::c_int,
+            FSCONFIG_CMD_CREATE,
+            std::ptr::null::<libc::c_char>(),
+            std::ptr::null::<libc::c_char>(),
+            0,
         )
     };
-    if rc != 0 {
-        return Err(os_error("mount tmpfs over home"));
+    if rc < 0 {
+        return Err(os_error("fsconfig(CMD_CREATE)"));
     }
+    let flags = (libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC) as libc::c_uint;
+    let mount_ret = unsafe {
+        libc::syscall(
+            libc::SYS_fsmount,
+            fs_fd.as_raw_fd() as libc::c_int,
+            FSMOUNT_CLOEXEC,
+            flags,
+        )
+    };
+    if mount_ret < 0 {
+        return Err(os_error("fsmount(tmpfs)"));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(mount_ret as RawFd) })
+}
 
-    let mut mountpoint = target.home.clone();
+fn move_mount_fd(from_fd: RawFd, to_fd: RawFd) -> Result<(), String> {
+    let empty = CString::new("").expect("empty string");
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            from_fd as libc::c_int,
+            empty.as_ptr(),
+            to_fd as libc::c_int,
+            empty.as_ptr(),
+            MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH,
+        )
+    };
+    if rc < 0 {
+        Err(os_error("move_mount"))
+    } else {
+        Ok(())
+    }
+}
+
+fn mkdirat_0755(dirfd: RawFd, name: &std::ffi::OsStr) -> Result<(), String> {
+    let cname = CString::new(name.as_bytes())
+        .map_err(|_| "path component contains NUL byte".to_string())?;
+    let old = unsafe { libc::umask(0) };
+    let rc = unsafe { libc::mkdirat(dirfd, cname.as_ptr(), 0o755) };
+    let error = if rc < 0 {
+        Some(io::Error::last_os_error())
+    } else {
+        None
+    };
+    unsafe {
+        libc::umask(old);
+    }
+    match error {
+        Some(error) => Err(format!("mkdirat: {error}")),
+        None => Ok(()),
+    }
+}
+
+fn openat_dir_nofollow(dirfd: RawFd, name: &std::ffi::OsStr) -> Result<OwnedFd, String> {
+    let cname = CString::new(name.as_bytes())
+        .map_err(|_| "path component contains NUL byte".to_string())?;
+    let fd = unsafe {
+        libc::openat(
+            dirfd,
+            cname.as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(os_error("openat mount path"));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn attach_mount(target: &Target, home_fd: OwnedFd, tree_fd: OwnedFd) -> Result<(), String> {
+    // Build and attach the tmpfs with fd-based mount operations, then create
+    // the path components inside it via *at() calls so path races cannot escape
+    // the intended directory tree.
+    let tmpfs_fd = create_tmpfs_mount()?;
+    move_mount_fd(tmpfs_fd.as_raw_fd(), home_fd.as_raw_fd())?;
+    drop(tmpfs_fd);
+    drop(home_fd);
+
+    let mut current = open_dir_nofollow(&target.home)?;
     for component in target.relative.components() {
         let Component::Normal(name) = component else {
             return Err("invalid component in relative path".to_string());
         };
-        mountpoint.push(name);
-        match fs::create_dir(&mountpoint) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(format!(
-                    "cannot create mount path {}: {error}",
-                    mountpoint.display()
-                ));
-            }
-        }
-        fs::set_permissions(&mountpoint, fs::Permissions::from_mode(0o755))
-            .map_err(|error| {
-                format!("cannot chmod mount path {}: {error}", mountpoint.display())
-            })?;
+        mkdirat_0755(current.as_raw_fd(), name)?;
+        let next = openat_dir_nofollow(current.as_raw_fd(), name)?;
+        current = next;
     }
-
-    let empty = CString::new("").expect("empty string");
-    let target_c = c_path(&mountpoint)?;
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_move_mount,
-            tree_fd.as_raw_fd() as libc::c_int,
-            empty.as_ptr(),
-            libc::AT_FDCWD as libc::c_int,
-            target_c.as_ptr(),
-            MOVE_MOUNT_F_EMPTY_PATH,
-        )
-    };
-    if rc < 0 {
-        return Err(os_error("move_mount"));
-    }
+    move_mount_fd(tree_fd.as_raw_fd(), current.as_raw_fd())?;
     drop(tree_fd);
+    drop(current);
     Ok(())
 }
 
@@ -581,8 +652,8 @@ fn mount_session_view(caller: &Caller, requested_cwd: &Path) -> Result<bool, Str
     // Open the target directory after entering the private mount namespace:
     // an fd opened before unshare() refers to the old namespace's mount and
     // open_tree() rejects it with EINVAL.
-    let project_fd = match open_target_fd(&target) {
-        Ok(fd) => fd,
+    let (home_fd, project_fd) = match open_target_fds(&target) {
+        Ok(fds) => fds,
         Err(error) => {
             eprintln!(
                 "opencode: per-session directory mapping unavailable: {error}; continuing without it"
@@ -600,7 +671,7 @@ fn mount_session_view(caller: &Caller, requested_cwd: &Path) -> Result<bool, Str
         }
     };
     drop(project_fd);
-    attach_mount(&target, tree_fd)?;
+    attach_mount(&target, home_fd, tree_fd)?;
     Ok(true)
 }
 
@@ -646,24 +717,46 @@ fn drop_to_llm(caller: &Caller) -> Result<(), String> {
 }
 
 fn close_inherited_fds() {
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_close_range,
-            3u32,
-            u32::MAX,
-            0u32,
-        )
-    };
-    if rc != 0 {
-        for fd in 3..4096 {
+    let rc = unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) };
+    if rc == 0 {
+        return;
+    }
+    // Fallback: enumerate /proc/self/fd and close every descriptor above stdio.
+    if let Ok(entries) = fs::read_dir("/proc/self/fd") {
+        let mut fds: Vec<RawFd> = Vec::new();
+        for entry in entries.flatten() {
+            if let Some(fd) = entry.file_name().to_str().and_then(|name| name.parse::<RawFd>().ok()) {
+                if fd > 2 {
+                    fds.push(fd);
+                }
+            }
+        }
+        for fd in fds {
             unsafe {
                 libc::close(fd);
             }
         }
+        return;
+    }
+    // Last resort: use the process's real descriptor limit.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let mut max_fd: RawFd = 4096;
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0
+        && limit.rlim_cur != libc::RLIM_INFINITY
+    {
+        max_fd = limit.rlim_cur.min(i32::MAX as libc::rlim_t) as RawFd;
+    }
+    for fd in 3..max_fd {
+        unsafe {
+            libc::close(fd);
+        }
     }
 }
 
-fn build_env(caller: &Caller) -> Vec<(OsString, OsString)> {
+fn build_env(caller: &Caller, mapped: bool) -> Vec<(OsString, OsString)> {
     let mut envs: Vec<(OsString, OsString)> = Vec::new();
     for (key, value) in env::vars_os() {
         let Some(key_str) = key.to_str() else {
@@ -700,7 +793,65 @@ fn build_env(caller: &Caller) -> Vec<(OsString, OsString)> {
     envs.push(("SUDO_UID".into(), caller.uid.to_string().into()));
     envs.push(("SUDO_GID".into(), caller.gid.to_string().into()));
     envs.push(("SUDO_HOME".into(), caller.home.clone().into()));
+    let runtime = PathBuf::from("/run/user").join(caller.llm_uid.to_string());
+    if let Ok(metadata) = fs::metadata(&runtime) {
+        if metadata.is_dir() && metadata.uid() == caller.llm_uid {
+            envs.push(("XDG_RUNTIME_DIR".into(), runtime.clone().into_os_string()));
+            let bus = runtime.join("bus");
+            if bus.exists() {
+                envs.push((
+                    "DBUS_SESSION_BUS_ADDRESS".into(),
+                    format!("unix:path={}", bus.display()).into(),
+                ));
+            }
+        }
+    }
+    if !mapped {
+        envs.push(("OPENCODE_SESSION_MAPPING_FAILED".into(), "1".into()));
+    }
     envs
+}
+
+fn trusted_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0)
+        .unwrap_or(false)
+}
+
+fn trusted_executable(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if !trusted_dir(parent) {
+        return false;
+    }
+    fs::symlink_metadata(path)
+        .map(|meta| {
+            meta.file_type().is_file()
+                && meta.uid() == 0
+                && meta.mode() & 0o022 == 0
+                && meta.mode() & 0o111 != 0
+        })
+        .unwrap_or(false)
+}
+
+fn run_opencode_path() -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("run-opencode"));
+        }
+    }
+    let installed = PathBuf::from(RUN_OPENCODE);
+    if !candidates.contains(&installed) {
+        candidates.push(installed);
+    }
+    for candidate in candidates {
+        if trusted_executable(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err("run-opencode is missing or is not a root-owned, non-writable executable in a trusted directory".to_string())
 }
 
 fn main() {
@@ -708,18 +859,20 @@ fn main() {
     let caller = validate_caller().unwrap_or_else(|error| die(&error));
     let parsed = parse_args(&args).unwrap_or_else(|error| die(&error));
 
-    if let Err(error) = mount_session_view(&caller, &parsed.cwd) {
-        die(&format!("cannot set up per-session mount: {error}"));
-    }
+    let mapped = match mount_session_view(&caller, &parsed.cwd) {
+        Ok(mapped) => mapped,
+        Err(error) => die(&format!("cannot set up per-session mount: {error}")),
+    };
 
-    let envs = build_env(&caller);
+    let envs = build_env(&caller, mapped);
+    let run_opencode = run_opencode_path().unwrap_or_else(|error| die(&error));
     drop_to_llm(&caller).unwrap_or_else(|error| die(&error));
     close_inherited_fds();
 
-    let mut command = Command::new(RUN_OPENCODE);
-    command.args(&args).env_clear().envs(envs);
+    let mut command = Command::new(&run_opencode);
+    command.args(&parsed.run_args).env_clear().envs(envs);
     let error = command.exec();
-    die(&format!("cannot exec {RUN_OPENCODE}: {error}"));
+    die(&format!("cannot exec {}: {error}", run_opencode.display()));
 }
 
 #[cfg(test)]
@@ -788,10 +941,6 @@ mod tests {
     #[test]
     fn parse_rejects_trailing_unknown_option() {
         let args = vec![
-            "--launcher-file".into(),
-            "/tmp/l.json".into(),
-            "--real".into(),
-            "/usr/bin/opencode".into(),
             "--cwd".into(),
             "/home/mwa/project".into(),
             "--bogus".into(),
@@ -800,8 +949,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_accepts_normal_launcher_arguments() {
+    fn parse_accepts_separated_run_opencode_arguments() {
         let args = vec![
+            "--cwd".into(),
+            "/home/mwa/project".into(),
+            "--".into(),
             "--launcher-file".into(),
             "/tmp/l.json".into(),
             "--real".into(),
@@ -815,5 +967,13 @@ mod tests {
         ];
         let parsed = parse_args(&args).unwrap();
         assert_eq!(parsed.cwd, PathBuf::from("/home/mwa/project"));
+        assert_eq!(parsed.run_args.len(), 10);
+        assert_eq!(parsed.run_args.last().unwrap(), "run");
+    }
+
+    #[test]
+    fn parse_requires_separator() {
+        let args = vec!["--cwd".into(), "/home/mwa/project".into()];
+        assert!(parse_args(&args).is_err());
     }
 }

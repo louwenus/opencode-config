@@ -13,7 +13,7 @@ The config only ever knows ONE provider — `local` @ `http://127.0.0.1:8080/v1`
 | host | what answers on `127.0.0.1:8080` | what answers on `127.0.0.1:8888` |
 |---|---|---|
 | the GPU box | the on-box llama.cpp router (direct) | the on-box SearXNG (direct) |
-| any other machine | SSH tunnel (llm-tunnel plugin) → deserts `127.0.0.1:8080` | SSH tunnel (llm-tunnel plugin) → deserts `127.0.0.1:8888` |
+| any other machine | SSH tunnel (`opencode-tunnel-daemon`) → deserts `127.0.0.1:8080` | SSH tunnel (`opencode-tunnel-daemon`) → deserts `127.0.0.1:8888` |
 
 ## How it works
 
@@ -25,12 +25,14 @@ local workers `qwen` and `qwen-fast`, and the read-only `verifier`. The router
 keeps one model resident (`--models-max 1`): requesting the other one evicts it and
 pays a full reload (roughly 1-3 minutes on a cold page cache).
 
-The **llm-tunnel** plugin (auto-loaded from `~/.config/opencode/plugins/`)
-compares `os.hostname()` (case-insensitive) with `deserts.mwaaa.fr` and keeps
-two SSH forwards alive on every other machine — `127.0.0.1:8080` for
-llama.cpp and `127.0.0.1:8888` for SearXNG — each supervised independently,
-so a failure on one port never takes the other down; on the GPU box it skips
-itself entirely. Env overrides: `LLM_TUNNEL_DISABLED=1`, `LLM_TUNNEL_HOST`,
+The **llm-tunnel** plugin (auto-loaded from `~/.config/opencode/plugins/`) is
+now a thin client: it registers each OpenCode process and starts the shared
+per-user `opencode-tunnel-daemon`. The daemon compares `hostname` with
+`deserts.mwaaa.fr`, keeps two SSH forwards alive on every other machine
+(`127.0.0.1:8080` for llama.cpp and `127.0.0.1:8888` for SearXNG) with
+independent supervision, and exits (killing its ssh children) once no
+registered OpenCode process remains; on the GPU box it skips itself entirely.
+Env overrides: `LLM_TUNNEL_DISABLED=1`, `LLM_TUNNEL_HOST`,
 `LLM_TUNNEL_LOCAL_PORT`, `LLM_TUNNEL_REMOTE_PORT`,
 `LLM_TUNNEL_SEARCH_LOCAL_PORT`, `LLM_TUNNEL_SEARCH_REMOTE_PORT`, …
 
@@ -40,7 +42,7 @@ itself entirely. Env overrides: `LLM_TUNNEL_DISABLED=1`, `LLM_TUNNEL_HOST`,
 `opencode-plugin-searxng` plugin at `http://127.0.0.1:8888/search` (the
 plugin appends `/search`, giving `/search/search` — the endpoint SearXNG
 serves under its `/search` root). On the GPU box that URL is answered
-directly; on remote clients the llm-tunnel plugin's `8888` forward makes
+directly; on remote clients the tunnel daemon's `8888` forward makes
 SearXNG see the request as coming from `127.0.0.1`, which is on its
 limiter's `pass_ip` whitelist — tunneled clients get unlimited,
 un-throttled searches with no API key (the plugin cannot send one anyway).

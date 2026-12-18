@@ -243,7 +243,12 @@ fn main() {
     if usable_session_helper(&helper) {
         if let Some(mapped_cwd) = session_mapped_cwd(&user, &cwd) {
             let mut cmd = Command::new(&helper);
-            cmd.arg("--launcher-file")
+            // Helper arguments are separated from the verbatim run-opencode
+            // argument list by "--".
+            cmd.arg("--cwd")
+                .arg(&mapped_cwd)
+                .arg("--")
+                .arg("--launcher-file")
                 .arg(&launcher_file)
                 .arg("--real")
                 .arg(&real)
