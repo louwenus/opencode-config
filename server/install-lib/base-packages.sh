@@ -17,6 +17,19 @@ base_have() {
     command -v "$1" >/dev/null 2>&1
 }
 
+base_confirm() {
+    local prompt="$1" reply=""
+    if [ ! -t 0 ]; then
+        base_warn "confirmation required but stdin is not a TTY; skipping: $prompt"
+        return 1
+    fi
+    read -r -p "$prompt [y/N] " reply || reply=""
+    case "$reply" in
+        [yY]|[yY][eE][sS]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 base_real_opencode_ok() {
     if [ -x /usr/bin/opencode ]; then
         return 0
@@ -36,22 +49,32 @@ base_install_packages() {
     local mgr="$1"
     shift
     local dry="${DRY_RUN:-0}"
+    local -a cmd
+    case "$mgr" in
+        pacman) cmd=(pacman -Syu --needed "$@") ;;
+        apt) cmd=(apt-get install -y "$@") ;;
+        dnf) cmd=(dnf install -y "$@") ;;
+        apk) cmd=(apk add "$@") ;;
+        *) base_warn "unknown package manager '$mgr'; install manually: $*"; return 1 ;;
+    esac
     if [ "$dry" -eq 1 ]; then
-        base_log "dry-run: would install base packages via $mgr: $*"
+        base_log "dry-run: would run package manager command: ${cmd[*]}"
         return 0
     fi
     if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
         base_warn "sudo is missing; install these base packages manually: $*"
         return 1
     fi
-    local -a cmd
-    case "$mgr" in
-        pacman) cmd=(pacman -S --needed "$@") ;;
-        apt) cmd=(apt-get install -y "$@") ;;
-        dnf) cmd=(dnf install -y "$@") ;;
-        apk) cmd=(apk add "$@") ;;
-        *) base_warn "unknown package manager '$mgr'; install manually: $*"; return 1 ;;
-    esac
+    if [ "$mgr" = pacman ]; then
+        base_log "pacman installation requires a full system upgrade to avoid partial-upgrade breakage"
+        if ! base_confirm "Run '${cmd[*]}' (full system upgrade)?"; then
+            base_warn "package installation declined; install manually: ${cmd[*]}"
+            return 1
+        fi
+    elif ! base_confirm "Run '${cmd[*]}'?"; then
+        base_warn "package installation declined; install manually: ${cmd[*]}"
+        return 1
+    fi
     base_log "installing missing base packages ($mgr): $*"
     if declare -F run_root >/dev/null 2>&1; then
         run_root "install missing base packages ($*)" "${cmd[@]}"
@@ -81,7 +104,7 @@ base_try_repo_package() {
     else
         return 1
     fi
-    base_log "installing $pkg via $mgr repository package"
+    base_log "trying repository package $pkg via $mgr"
     if base_install_packages "$mgr" "$pkg"; then
         hash -r 2>/dev/null || true
         base_have "$pkg"
@@ -235,9 +258,11 @@ ensure_base_packages() {
             local dry="${DRY_RUN:-0}"
             if [ "$dry" -eq 1 ]; then
                 base_log "dry-run: would install rtk via $aur: $aur -S --needed rtk"
-            else
+            elif base_confirm "Install rtk from the AUR via '$aur -S --needed rtk'?"; then
                 base_log "installing rtk via $aur"
                 "$aur" -S --needed rtk || base_warn "could not install rtk via $aur; install it manually"
+            else
+                base_warn "rtk installation via $aur declined; install it manually"
             fi
         fi
     fi

@@ -8,7 +8,12 @@ The launcher, brokers, native dialog helper, askpass client, tunnel daemon, run
 helper and `sudo` shim are **Rust** programs in `server/rust/`. `install-server.sh`
 builds them with cargo and installs the binaries. Missing base packages
 (including `opencode` and repository packages) are installed through the
-detected distro package manager; Rust is installed automatically when needed:
+detected distro package manager **only after interactive confirmation** (a
+non-interactive run warns and skips them). On `pacman` the installer runs
+`pacman -Syu --needed ...`, which performs a full system upgrade first so
+rolling-release systems are not left in a partial-upgrade state; the `yay`
+(or `paru`) AUR helper for `rtk` is kept, but also asks for confirmation
+before running. Rust is installed automatically when needed:
 
 - the `cargo`/`rustc` already in your `PATH`, or
 - a user-level rustup installation (installing the distro `rustup` package
