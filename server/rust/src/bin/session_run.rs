@@ -369,7 +369,6 @@ fn create_idmap_userns(uid_map: &str, gid_map: &str) -> Result<OwnedFd, String> 
 struct Target {
     home: PathBuf,
     relative: PathBuf,
-    project_fd: Option<OwnedFd>,
 }
 
 enum PreflightError {
@@ -429,15 +428,15 @@ fn validate_target(caller: &Caller, requested_cwd: &Path) -> Result<Target, Pref
             "refusing to map the home directory itself".to_string(),
         ));
     }
-    let home_fd = open_dir_nofollow(&home).map_err(PreflightError::Invalid)?;
-    let project_fd = walk_below(home_fd.as_raw_fd(), relative)
-        .map_err(PreflightError::Invalid)?;
-    drop(home_fd);
     Ok(Target {
         home,
         relative: relative.to_path_buf(),
-        project_fd: Some(project_fd),
     })
+}
+
+fn open_target_fd(target: &Target) -> Result<OwnedFd, String> {
+    let home_fd = open_dir_nofollow(&target.home)?;
+    walk_below(home_fd.as_raw_fd(), &target.relative)
 }
 
 fn setup_private_mount_namespace() -> Result<(), String> {
@@ -579,8 +578,17 @@ fn mount_session_view(caller: &Caller, requested_cwd: &Path) -> Result<bool, Str
         );
         return Ok(false);
     }
-    let Some(project_fd) = target.project_fd.as_ref() else {
-        return Err("internal error: target fd lost".to_string());
+    // Open the target directory after entering the private mount namespace:
+    // an fd opened before unshare() refers to the old namespace's mount and
+    // open_tree() rejects it with EINVAL.
+    let project_fd = match open_target_fd(&target) {
+        Ok(fd) => fd,
+        Err(error) => {
+            eprintln!(
+                "opencode: per-session directory mapping unavailable: {error}; continuing without it"
+            );
+            return Ok(false);
+        }
     };
     let tree_fd = match create_idmapped_tree(caller, project_fd.as_raw_fd()) {
         Ok(tree_fd) => tree_fd,
@@ -591,6 +599,7 @@ fn mount_session_view(caller: &Caller, requested_cwd: &Path) -> Result<bool, Str
             return Ok(false);
         }
     };
+    drop(project_fd);
     attach_mount(&target, tree_fd)?;
     Ok(true)
 }
