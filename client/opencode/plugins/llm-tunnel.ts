@@ -19,7 +19,9 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
 function stateDir(): string {
-  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode")
+  // Keep tunnel registration global per user even when OpenCode runs with a
+  // per-workspace XDG_STATE_HOME.
+  return process.env.OPENCODE_TUNNEL_STATE_DIR || join(homedir(), ".local", "state", "opencode")
 }
 
 function log(message: string): void {

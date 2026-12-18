@@ -44,13 +44,15 @@ struct Config {
 }
 
 fn state_dir() -> PathBuf {
-    let base = env::var_os("XDG_STATE_HOME")
+    if let Some(path) = env::var_os("OPENCODE_TUNNEL_STATE_DIR") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    let home = env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-            home.join(".local").join("state")
-        });
-    base.join("opencode")
+        .unwrap_or_else(|| PathBuf::from("/"));
+    home.join(".local").join("state").join("opencode")
 }
 
 impl Default for Config {
@@ -225,6 +227,16 @@ fn log(cfg: &Config, message: &str) {
     {
         let _ = file.write_all(line.as_bytes());
     }
+}
+
+fn system_hostname() -> String {
+    let mut buf = [0u8; 256];
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+    if rc == 0 {
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        return String::from_utf8_lossy(&buf[..end]).into_owned();
+    }
+    fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default()
 }
 
 fn valid_token(value: &str) -> bool {
@@ -658,13 +670,7 @@ fn main() {
         return;
     }
     let target = cfg.host.trim().to_lowercase();
-    let host = env::var("HOSTNAME")
-        .ok()
-        .or_else(|| fs::read_to_string("/proc/sys/kernel/hostname").ok())
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches('.')
-        .to_lowercase();
+    let host = system_hostname().trim().trim_end_matches('.').to_lowercase();
     if !target.is_empty() && !host.is_empty() && target == host {
         log(&cfg, &format!("running on {}; no tunnel needed", cfg.host));
         return;

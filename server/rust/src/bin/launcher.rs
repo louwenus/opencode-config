@@ -5,10 +5,12 @@
 //!   as the invoking user, then exec OpenCode as `llm` with launcher metadata.
 use opencode_llm::*;
 use std::env;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs;
-use std::io::{self, IsTerminal};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io::{self, IsTerminal, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -89,6 +91,237 @@ fn session_mapped_cwd(user: &str, cwd: &Path) -> Option<PathBuf> {
     Some(cwd)
 }
 
+struct WorkspacePaths {
+    base: PathBuf,
+    state: PathBuf,
+}
+
+fn open_dir_path(path: &Path) -> Result<OwnedFd, String> {
+    let cpath = CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| "path contains NUL byte".to_string())?;
+    let fd = unsafe {
+        libc::open(
+            cpath.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "cannot open {}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn openat_dir(parent: RawFd, name: &str) -> Result<OwnedFd, String> {
+    let cname = CString::new(name).map_err(|_| "name contains NUL byte".to_string())?;
+    let fd = unsafe {
+        libc::openat(
+            parent,
+            cname.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "cannot open directory {name}: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn mkdirat_dir(parent: RawFd, name: &str, mode: u32) -> Result<(), String> {
+    let cname = CString::new(name).map_err(|_| "name contains NUL byte".to_string())?;
+    let rc = unsafe { libc::mkdirat(parent, cname.as_ptr(), mode as libc::mode_t) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::EEXIST) {
+        Ok(())
+    } else {
+        Err(format!("cannot create directory {name}: {error}"))
+    }
+}
+
+fn fstat_fd(fd: RawFd) -> Result<libc::stat, String> {
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::fstat(fd, &mut stat) };
+    if rc == 0 {
+        Ok(stat)
+    } else {
+        Err(format!("fstat failed: {}", io::Error::last_os_error()))
+    }
+}
+
+fn fchmod_fd(fd: RawFd, mode: u32) -> Result<(), String> {
+    let rc = unsafe { libc::fchmod(fd, mode as libc::mode_t) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!("fchmod failed: {}", io::Error::last_os_error()))
+    }
+}
+
+fn fchown_fd(fd: RawFd, uid: u32, gid: u32) -> Result<(), String> {
+    let rc = unsafe { libc::fchown(fd, uid as libc::uid_t, gid as libc::gid_t) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!("fchown failed: {}", io::Error::last_os_error()))
+    }
+}
+
+fn ensure_sticky_dir(fd: RawFd, expected_uid: u32, uid: u32, llm_gid: u32, label: &str) -> Result<(), String> {
+    let stat = fstat_fd(fd)?;
+    if stat.st_uid == expected_uid {
+        fchown_fd(fd, uid, llm_gid)?;
+        fchmod_fd(fd, 0o3770)?;
+        return Ok(());
+    }
+    if stat.st_uid == 0 {
+        let mode = stat.st_mode & 0o7777;
+        if mode & 0o1000 == 0 || mode & 0o002 != 0 || mode & 0o020 == 0 {
+            return Err(format!(
+                "{label} must be sticky root:llm (3770); re-run server/install-server.sh"
+            ));
+        }
+        return Ok(());
+    }
+    Err(format!("{label} is not owned by the launcher or root"))
+}
+
+fn prepare_workspace_paths(
+    run_dir: &Path,
+    uid: u32,
+    llm_gid: u32,
+    cwd: &Path,
+) -> Result<WorkspacePaths, String> {
+    let canonical = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let key = workspace_key(uid, &canonical);
+    let run_fd = open_dir_path(run_dir).map_err(|e| format!("{e}; run server/install-server.sh"))?;
+    ensure_sticky_dir(run_fd.as_raw_fd(), uid, uid, llm_gid, &run_dir.display().to_string())?;
+    mkdirat_dir(run_fd.as_raw_fd(), "workspaces", 0o3770)?;
+    let ws_fd = openat_dir(run_fd.as_raw_fd(), "workspaces")?;
+    ensure_sticky_dir(
+        ws_fd.as_raw_fd(),
+        uid,
+        uid,
+        llm_gid,
+        &run_dir.join("workspaces").display().to_string(),
+    )?;
+    mkdirat_dir(ws_fd.as_raw_fd(), &key, 0o750)?;
+    let base_fd = openat_dir(ws_fd.as_raw_fd(), &key)?;
+    let base_stat = fstat_fd(base_fd.as_raw_fd())?;
+    if base_stat.st_uid != uid {
+        return Err(format!(
+            "workspace directory {} is not owned by the launcher",
+            run_dir.join("workspaces").join(&key).display()
+        ));
+    }
+    fchown_fd(base_fd.as_raw_fd(), uid, llm_gid)?;
+    fchmod_fd(base_fd.as_raw_fd(), 0o750)?;
+    mkdirat_dir(base_fd.as_raw_fd(), "state", 0o700)?;
+    let state_fd = openat_dir(base_fd.as_raw_fd(), "state")?;
+    let state_stat = fstat_fd(state_fd.as_raw_fd())?;
+    if state_stat.st_uid != uid {
+        return Err("workspace state directory has unexpected owner".to_string());
+    }
+    fchown_fd(state_fd.as_raw_fd(), uid, llm_gid)?;
+    fchmod_fd(state_fd.as_raw_fd(), 0o2770)?;
+    let base = run_dir.join("workspaces").join(&key);
+    let state = base.join("state");
+    Ok(WorkspacePaths { base, state })
+}
+
+fn lock_broker_start(path: &Path) -> Result<fs::File, String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let fd = file.as_raw_fd();
+    loop {
+        let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
+        if rc == 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(format!("cannot lock {}: {error}", path.display()));
+    }
+}
+
+fn reusable_broker(
+    launcher_file: &Path,
+    socket: &str,
+    user: &str,
+    uid: u32,
+    sdir: &Path,
+) -> Option<LauncherInfo> {
+    let path = launcher_file.to_str()?;
+    let info = load_launcher(path).ok()?;
+    if info.user != user
+        || info.uid != uid
+        || info.session_dir != sdir.to_string_lossy()
+        || info.socket != socket
+    {
+        return None;
+    }
+    if !Path::new(&info.socket).exists() {
+        return None;
+    }
+    UnixStream::connect(&info.socket).ok().map(|_| info)
+}
+
+fn write_launcher_file(
+    path: &Path,
+    info: &LauncherInfo,
+    uid: u32,
+    llm_gid: u32,
+) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(info)
+        .map_err(|e| format!("cannot encode launcher metadata: {e}"))?;
+    let suffix = random_hex(4).map_err(|e| format!("cannot read random data: {e}"))?;
+    let tmp = path.with_file_name(format!(
+        ".launcher.{}.{}.tmp",
+        std::process::id(),
+        suffix
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    if let Err(error) = file.write_all(&json).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {error}", tmp.display()));
+    }
+    drop(file);
+    if let Err(error) = chmod_path(&tmp, 0o644) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot chmod {}: {error}", tmp.display()));
+    }
+    if let Err(error) = chown_path(&tmp, Some(uid), Some(llm_gid)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot chown {}: {error}", tmp.display()));
+    }
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot install {}: {error}", path.display()));
+    }
+    Ok(())
+}
+
 fn tty_name() -> Option<String> {
     if !io::stdin().is_terminal() {
         return None;
@@ -135,106 +368,129 @@ fn main() {
 
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
-    let suffix = random_hex(4).unwrap_or_else(|e| fail(&format!("cannot read random data: {e}")));
-    let sdir = run_dir.join(format!("session-{}-{}", now_secs(), suffix));
-    if let Err(error) = fs::create_dir(&sdir) {
-        fail(&format!(
-            "cannot create session directory {}: {error}\n\
-             If you were just added to group '{LLM_USER}', log out and back in first.",
-            sdir.display()
-        ));
-    }
-    let _ = chmod_path(&sdir, 0o755);
-    let _ = chown_path(&sdir, Some(uid), Some(llm_gid));
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let workspace = prepare_workspace_paths(&run_dir, uid, llm_gid, &cwd)
+        .unwrap_or_else(|e| fail(&format!("cannot prepare workspace runtime directory: {e}")));
+    let sdir = workspace.base.clone();
+    let state_dir = workspace.state.clone();
+    let _broker_lock = lock_broker_start(&sdir.join("broker.lock"))
+        .unwrap_or_else(|e| fail(&format!("cannot serialize workspace broker startup: {e}")));
 
-    let token = random_hex(32).unwrap_or_else(|e| fail(&format!("cannot read random data: {e}")));
-    let socket = sdir.join("broker.sock").to_string_lossy().into_owned();
-    let info = LauncherInfo {
-        user: user.clone(),
-        uid,
-        gid,
-        token,
-        socket,
-        session_dir: sdir.to_string_lossy().into_owned(),
-        launcher_pid: std::process::id() as i32,
-        tty: tty_name(),
-        display: env::var("DISPLAY").ok(),
-        xauthority: env::var("XAUTHORITY").ok(),
-        wayland_display: env::var("WAYLAND_DISPLAY").ok(),
-        ssh_connection: env::var("SSH_CONNECTION").ok(),
-        ssh_tty: env::var("SSH_TTY").ok(),
-        xdg_session_type: env::var("XDG_SESSION_TYPE").ok(),
-        created: now_secs(),
-    };
+    let socket_path = sdir.join("broker.sock");
+    let socket = socket_path.to_string_lossy().into_owned();
     let launcher_file = sdir.join("launcher.json");
-    let json = serde_json::to_vec_pretty(&info)
-        .unwrap_or_else(|e| fail(&format!("cannot encode launcher metadata: {e}")));
-    if let Err(error) = fs::write(&launcher_file, json) {
-        fail(&format!(
-            "cannot write {}: {error}",
-            launcher_file.display()
-        ));
-    }
-    let _ = chmod_path(&launcher_file, 0o644);
-    let _ = chown_path(&launcher_file, Some(uid), Some(llm_gid));
-
-    let broker_log = sdir.join("broker.log");
-    let log = match open_private_append(&broker_log) {
-        Ok(file) => file,
-        Err(error) => fail(&format!("cannot open {}: {error}", broker_log.display())),
-    };
 
     // OPENCODE_LIB is an explicit test override; production uses LIB.
     let lib = env::var_os("OPENCODE_LIB")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(LIB));
     let broker_path = lib.join("broker");
-    let mut broker = Command::new(&broker_path);
-    broker
-        .arg("--launcher-file")
-        .arg(&launcher_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone().unwrap_or_else(|e| {
-            fail(&format!("cannot duplicate broker log: {e}"))
-        })))
-        .stderr(Stdio::from(log));
-    if let Ok(test) = env::var("OPENCODE_BROKER_TEST_APPROVE") {
-        broker.arg("--test-approve").arg(test);
-    }
-    unsafe {
-        broker.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+
+    let mut broker_child: Option<std::process::Child> = None;
+    let info = if let Some(mut existing) =
+        reusable_broker(&launcher_file, &socket, &user, uid, &sdir)
+    {
+        existing.tty = tty_name();
+        existing.display = env::var("DISPLAY").ok();
+        existing.xauthority = env::var("XAUTHORITY").ok();
+        existing.wayland_display = env::var("WAYLAND_DISPLAY").ok();
+        existing.ssh_connection = env::var("SSH_CONNECTION").ok();
+        existing.ssh_tty = env::var("SSH_TTY").ok();
+        existing.xdg_session_type = env::var("XDG_SESSION_TYPE").ok();
+        existing.launcher_pid = std::process::id() as i32;
+        if let Err(error) = write_launcher_file(&launcher_file, &existing, uid, llm_gid) {
+            fail(&format!("cannot refresh launcher metadata: {error}"));
+        }
+        existing
+    } else {
+        if UnixStream::connect(&socket).is_ok() {
+            fail(&format!(
+                "workspace broker socket {} is live but its metadata is invalid; remove the stale socket after stopping the old broker",
+                socket_path.display()
+            ));
+        }
+        let _ = fs::remove_file(&socket_path);
+        let token =
+            random_hex(32).unwrap_or_else(|e| fail(&format!("cannot read random data: {e}")));
+        let info = LauncherInfo {
+            user: user.clone(),
+            uid,
+            gid,
+            token,
+            socket: socket.clone(),
+            session_dir: sdir.to_string_lossy().into_owned(),
+            launcher_pid: std::process::id() as i32,
+            tty: tty_name(),
+            display: env::var("DISPLAY").ok(),
+            xauthority: env::var("XAUTHORITY").ok(),
+            wayland_display: env::var("WAYLAND_DISPLAY").ok(),
+            ssh_connection: env::var("SSH_CONNECTION").ok(),
+            ssh_tty: env::var("SSH_TTY").ok(),
+            xdg_session_type: env::var("XDG_SESSION_TYPE").ok(),
+            created: now_secs(),
+        };
+        write_launcher_file(&launcher_file, &info, uid, llm_gid)
+            .unwrap_or_else(|e| fail(&e));
+
+        let broker_log = sdir.join("broker.log");
+        let log = match open_private_append(&broker_log) {
+            Ok(file) => file,
+            Err(error) => fail(&format!("cannot open {}: {error}", broker_log.display())),
+        };
+        let mut broker = Command::new(&broker_path);
+        broker
+            .arg("--launcher-file")
+            .arg(&launcher_file)
+            .arg("--persist")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log.try_clone().unwrap_or_else(|e| {
+                fail(&format!("cannot duplicate broker log: {e}"))
+            })))
+            .stderr(Stdio::from(log));
+        if let Ok(test) = env::var("OPENCODE_BROKER_TEST_APPROVE") {
+            broker.arg("--test-approve").arg(test);
+        }
+        unsafe {
+            broker.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = broker.spawn().unwrap_or_else(|e| {
+            fail(&format!(
+                "cannot start auth broker {}: {e}",
+                broker_path.display()
+            ))
         });
-    }
-    let mut child = broker
-        .spawn()
-        .unwrap_or_else(|e| fail(&format!("cannot start auth broker {}: {e}", broker_path.display())));
 
-    let socket_path = Path::new(&info.socket);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if socket_path.exists() {
-            break;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if socket_path.exists() {
+                break;
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                fail(&format!(
+                    "auth broker failed to start ({status}); see {}",
+                    broker_log.display()
+                ));
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                fail(&format!(
+                    "auth broker socket did not appear; see {}",
+                    broker_log.display()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            fail(&format!(
-                "auth broker failed to start ({status}); see {}",
-                broker_log.display()
-            ));
-        }
-        if Instant::now() >= deadline {
-            fail(&format!(
-                "auth broker socket did not appear; see {}",
-                broker_log.display()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        broker_child = Some(child);
+        info
+    };
+    let _ = &info;
+    drop(_broker_lock);
     let run = lib.join("run-opencode");
 
     let helper = env::var_os("OPENCODE_SESSION_HELPER")
@@ -256,10 +512,14 @@ fn main() {
                 .arg(&mapped_cwd)
                 .arg("--lib")
                 .arg(&lib)
+                .arg("--state-dir")
+                .arg(&state_dir)
                 .arg("--")
                 .args(&args);
             let error = cmd.exec();
-            let _ = child.kill();
+            if let Some(child) = broker_child.as_mut() {
+                let _ = child.kill();
+            }
             fail(&format!(
                 "cannot exec session helper {}: {error}",
                 helper.display()
@@ -289,9 +549,13 @@ fn main() {
         .arg(&cwd)
         .arg("--lib")
         .arg(&lib)
+        .arg("--state-dir")
+        .arg(&state_dir)
         .arg("--")
         .args(&args);
     let error = cmd.exec();
-    let _ = child.kill();
+    if let Some(child) = broker_child.as_mut() {
+        let _ = child.kill();
+    }
     fail(&format!("cannot exec sudo: {error}"));
 }

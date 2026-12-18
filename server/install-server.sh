@@ -274,9 +274,10 @@ log "why: per-session broker sockets need a shared, auto-created runtime directo
 if [ -d /run/systemd/system ]; then
     install_file "$FILES/etc/tmpfiles.d/opencode.conf" /etc/tmpfiles.d/opencode.conf 0644 root root
     run_root "create the /run/opencode tmpfiles entry" systemd-tmpfiles --create /etc/tmpfiles.d/opencode.conf
-    run_root "create /run/opencode" mkdir -p /run/opencode
-    run_root "set /run/opencode group" chown root:llm /run/opencode
-    run_root "set /run/opencode mode" chmod 2770 /run/opencode
+    run_root "create /run/opencode" mkdir -p /run/opencode /run/opencode/workspaces
+    run_root "set /run/opencode group" chown root:llm /run/opencode /run/opencode/workspaces
+    run_root "set /run/opencode mode" chmod 3770 /run/opencode
+    run_root "set /run/opencode/workspaces mode" chmod 3770 /run/opencode/workspaces
     log "systemd tmpfiles handles /run/opencode at boot"
 elif have rc-service && [ -d /etc/init.d ]; then
     install_file "$FILES/etc/init.d/opencode-runtime" /etc/init.d/opencode-runtime 0755 root root
@@ -284,9 +285,10 @@ elif have rc-service && [ -d /etc/init.d ]; then
     run_root "start the /run/opencode service" rc-service opencode-runtime restart
     log "OpenRC opencode-runtime handles /run/opencode at boot"
 else
-    run_root "create /run/opencode" mkdir -p /run/opencode
-    run_root "set /run/opencode group" chown root:llm /run/opencode
-    run_root "set /run/opencode mode" chmod 2770 /run/opencode
+    run_root "create /run/opencode" mkdir -p /run/opencode /run/opencode/workspaces
+    run_root "set /run/opencode group" chown root:llm /run/opencode /run/opencode/workspaces
+    run_root "set /run/opencode mode" chmod 3770 /run/opencode
+    run_root "set /run/opencode/workspaces mode" chmod 3770 /run/opencode/workspaces
     log "WARNING: unknown init system; created /run/opencode now (recreate it at boot)"
 fi
 
@@ -444,7 +446,7 @@ run_root "fix llm home managed directory ownership" sh -c \
 
 echo
 log "server setup complete (built as $USER_NAME, installed with sudo)"
-log "logs: /run/opencode/session-*/broker.log"
+log "logs: /run/opencode/workspaces/*/broker.log"
 if [ -n "$REAL" ]; then
     log "launch test: opencode --version"
 fi

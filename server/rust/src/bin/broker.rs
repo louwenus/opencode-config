@@ -206,8 +206,31 @@ struct Reply {
     background: Option<bool>,
 }
 
+#[derive(Clone, PartialEq, Default)]
+struct Presentation {
+    tty: Option<String>,
+    ssh_tty: Option<String>,
+    display: Option<String>,
+    xauthority: Option<String>,
+    wayland_display: Option<String>,
+}
+
+impl Presentation {
+    fn from_info(info: &LauncherInfo) -> Self {
+        Self {
+            tty: info.tty.clone(),
+            ssh_tty: info.ssh_tty.clone(),
+            display: info.display.clone(),
+            xauthority: info.xauthority.clone(),
+            wayland_display: info.wayland_display.clone(),
+        }
+    }
+}
+
 struct Session {
     info: LauncherInfo,
+    launcher_file: PathBuf,
+    presentation: Mutex<Presentation>,
     test_approve: Option<String>,
     llm_uid: u32,
     log_path: PathBuf,
@@ -243,6 +266,35 @@ impl Session {
             .insert(target.to_string(), now_secs() + CACHE_SECONDS);
     }
 
+    fn presentation(&self) -> Presentation {
+        self.presentation.lock().unwrap().clone()
+    }
+
+    fn refresh_presentation(&self) {
+        let Some(path) = self.launcher_file.to_str() else {
+            return;
+        };
+        let Ok(info) = load_launcher(path) else {
+            return;
+        };
+        let fresh = Presentation::from_info(&info);
+        let changed = {
+            let mut current = self.presentation.lock().unwrap();
+            if *current == fresh {
+                false
+            } else {
+                *current = fresh;
+                true
+            }
+        };
+        if changed {
+            if let Err(error) = write_askpass_wrapper(Path::new(&self.askpass), &info) {
+                self.log(&format!("cannot refresh askpass wrapper: {error}"));
+            }
+            self.log("refreshed presentation metadata");
+        }
+    }
+
     fn backend_env(&self, overrides: Option<&HashMap<String, String>>) -> HashMap<String, String> {
         let mut env: HashMap<String, String> = std::env::vars().collect();
         if let Some(requested) = overrides {
@@ -252,18 +304,19 @@ impl Session {
         }
         env.insert("SUDO_ASKPASS".to_string(), self.askpass.clone());
         env.insert("SUDO_ASKPASS_REQUIRE".to_string(), "force".to_string());
+        let presentation = self.presentation();
         env.insert(
             "OPENCODE_ASKPASS_TTY".to_string(),
-            self.info.tty.clone().unwrap_or_default(),
+            presentation.tty.or(presentation.ssh_tty).unwrap_or_default(),
         );
-        if let Some(display) = &self.info.display {
+        if let Some(display) = &presentation.display {
             env.insert("DISPLAY".to_string(), display.clone());
         }
-        if let Some(xauthority) = &self.info.xauthority {
+        if let Some(xauthority) = &presentation.xauthority {
             env.insert("XAUTHORITY".to_string(), xauthority.clone());
         }
-        if let Some(wayland) = &self.info.wayland_display {
-            env.insert("WAYLAND_DISPLAY".to_string(), wayland.clone());
+        if let Some(wayland_display) = &presentation.wayland_display {
+            env.insert("WAYLAND_DISPLAY".to_string(), wayland_display.clone());
         }
         env
     }
@@ -364,6 +417,9 @@ fn build_argv(
         argv.push(target.to_string());
     }
     argv.extend(auth_flags);
+    // Terminate sudo options explicitly so command arguments can never be
+    // reinterpreted as additional sudo options.
+    argv.push("--".to_string());
     argv.extend(command.iter().cloned());
 
     Ok((
@@ -536,11 +592,8 @@ fn prompt_tty(
     command: &str,
     extra: Option<&str>,
 ) -> String {
-    let tty = session
-        .info
-        .tty
-        .clone()
-        .or_else(|| session.info.ssh_tty.clone());
+    let presentation = session.presentation();
+    let tty = presentation.tty.or(presentation.ssh_tty);
     let Some(tty) = tty else {
         return "deny".to_string();
     };
@@ -733,8 +786,9 @@ fn ask(
         session.log(&format!("{decision} target={target} (local broker)"));
         return decision;
     }
-    let has_display = session.info.display.is_some()
-        || session.info.wayland_display.is_some()
+    let presentation = session.presentation();
+    let has_display = presentation.display.is_some()
+        || presentation.wayland_display.is_some()
         || std::env::var_os("DISPLAY").is_some()
         || std::env::var_os("WAYLAND_DISPLAY").is_some();
     let gui = if has_display {
@@ -796,8 +850,15 @@ fn write_askpass_wrapper(path: &Path, info: &LauncherInfo) -> io::Result<()> {
     let script = format!(
         "#!/bin/sh\nexec /usr/bin/env {assignments} {ASKPASS} \"$@\"\n"
     );
-    fs::write(path, script)?;
-    chmod_path(path, 0o700)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o700)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.write_all(script.as_bytes())?;
+    file.set_permissions(fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 
@@ -806,6 +867,7 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
         reply_error(&mut stream, "invalid session token");
         return;
     }
+    session.refresh_presentation();
     let parsed = match parse_sudo_args(&request.args) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -823,6 +885,18 @@ fn handle_connection(mut stream: UnixStream, request: Request, session: Arc<Sess
     };
     if parsed.command.is_empty() {
         reply_error(&mut stream, "empty command");
+        return;
+    }
+    if parsed
+        .command
+        .first()
+        .map(|first| first.is_empty() || first.starts_with('-') || first.contains('='))
+        .unwrap_or(true)
+    {
+        reply_error(
+            &mut stream,
+            "invalid command (commands starting with '-' or containing '=' are not supported)",
+        );
         return;
     }
     let env_overrides = parsed.env_overrides(&request.env);
@@ -961,6 +1035,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut launcher_file: Option<String> = None;
     let mut test_approve: Option<String> = None;
+    let mut persist = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -971,6 +1046,9 @@ fn main() {
             "--test-approve" => {
                 i += 1;
                 test_approve = args.get(i).cloned();
+            }
+            "--persist" => {
+                persist = true;
             }
             other => {
                 eprintln!("broker: unknown argument: {other}");
@@ -1000,16 +1078,25 @@ fn main() {
             ASKPASS.to_string()
         }
     };
+    let presentation = Presentation::from_info(&info);
     let session = Arc::new(Session {
         log_path: PathBuf::from(&info.session_dir).join("broker.log"),
         info,
+        launcher_file: PathBuf::from(&launcher_file),
+        presentation: Mutex::new(presentation),
         test_approve,
         llm_uid,
         askpass,
         approvals: Mutex::new(HashMap::new()),
     });
 
-    let _ = fs::remove_file(&socket_path);
+    if Path::new(&socket_path).exists() {
+        if UnixStream::connect(&socket_path).is_ok() {
+            eprintln!("broker: socket {socket_path} is already live; refusing to replace it");
+            std::process::exit(1);
+        }
+        let _ = fs::remove_file(&socket_path);
+    }
     let listener = UnixListener::bind(&socket_path).unwrap_or_else(|e| {
         eprintln!("broker: cannot bind {socket_path}: {e}");
         std::process::exit(1);
@@ -1023,7 +1110,7 @@ fn main() {
     ));
 
     loop {
-        if !Path::new(&format!("/proc/{}", session.info.launcher_pid)).exists() {
+        if !persist && !Path::new(&format!("/proc/{}", session.info.launcher_pid)).exists() {
             session.log("launcher exited; broker stopping");
             break;
         }
@@ -1037,6 +1124,11 @@ fn main() {
                     }
                 };
                 if peer != session.llm_uid {
+                    // The launcher user may probe the socket to check whether
+                    // the persistent workspace broker is alive.
+                    if peer == session.info.uid {
+                        continue;
+                    }
                     session.log(&format!("rejected peer uid={peer}"));
                     let mut stream = stream;
                     reply_error(&mut stream, "unauthorized peer");

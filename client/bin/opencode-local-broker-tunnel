@@ -16,17 +16,44 @@ printf '%s\n' "$$" >"$PID"
 child=""
 cleanup() {
     [ -n "${child:-}" ] && kill "$child" 2>/dev/null || true
-    rm -f "$PID"
+    # Only remove the PID file if it still belongs to this instance; a racing
+    # restart may already have written its own PID there.
+    if [ -f "$PID" ] && [ "$(cat "$PID" 2>/dev/null || true)" = "$$" ]; then
+        rm -f "$PID"
+    fi
 }
 trap cleanup EXIT
 trap 'cleanup; exit 0' INT TERM HUP
 fails=0
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+
+# sshd only removes an existing remote stream-local socket when its own
+# StreamLocalBindUnlink option is enabled. A dropped tunnel can leave a stale
+# socket on the server and every later `ssh -R` then fails with "remote port
+# forwarding failed for listen path". Clear that stale path before each
+# attempt (the remote command also tolerates a missing parent directory).
+clear_remote_socket() {
+    remote_path=$(printf '%s' "$LOCAL_BROKER_REMOTE_SOCKET" | sed "s/'/'\\\\''/g")
+    remote_dir=$(dirname -- "$LOCAL_BROKER_REMOTE_SOCKET" | sed "s/'/'\\\\''/g")
+    remote_cmd="mkdir -p -- '$remote_dir' && if [ -S '$remote_path' ] || [ -e '$remote_path' ]; then rm -f -- '$remote_path' && echo removed; fi"
+    if [ -n "${LOCAL_BROKER_USER:-}" ]; then
+        result=$(ssh -o BatchMode=yes -o PermitLocalCommand=no -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 -l "$LOCAL_BROKER_USER" "$LOCAL_BROKER_HOST" "$remote_cmd" 2>/dev/null || true)
+    else
+        result=$(ssh -o BatchMode=yes -o PermitLocalCommand=no -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 "$LOCAL_BROKER_HOST" "$remote_cmd" 2>/dev/null || true)
+    fi
+    if [ "$result" = "removed" ]; then
+        log "removed stale remote approval socket $LOCAL_BROKER_REMOTE_SOCKET"
+    fi
+}
+
 while :; do
+    clear_remote_socket
     log "connecting reverse approval socket $LOCAL_BROKER_REMOTE_SOCKET -> $LOCAL_BROKER_LOCAL_SOCKET on $LOCAL_BROKER_HOST"
     set -- -N -T \
         -o BatchMode=yes \
         -o PermitLocalCommand=no \
+        -o ControlMaster=no \
+        -o ControlPath=none \
         -o ExitOnForwardFailure=yes \
         -o StreamLocalBindUnlink=yes \
         -o ServerAliveInterval=15 \

@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -388,6 +388,26 @@ pub fn llm_ids() -> Option<(u32, u32)> {
     let pw = passwd_by_name(LLM_USER)?;
     let gid = group_by_name(LLM_USER).unwrap_or(pw.gid);
     Some((pw.uid, gid))
+}
+
+/// Stable runtime directory key for a launcher user's workspace. Uses a
+/// deterministic FNV-1a hash so new launches for the same canonical cwd
+/// reconnect to the same workspace broker and shared OpenCode service.
+pub fn workspace_key(uid: u32, canonical_cwd: &Path) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&uid.to_le_bytes());
+    if let Ok(meta) = fs::metadata(canonical_cwd) {
+        mix(&meta.dev().to_le_bytes());
+        mix(&meta.ino().to_le_bytes());
+    }
+    mix(canonical_cwd.as_os_str().as_bytes());
+    format!("{hash:016x}")
 }
 
 pub fn home_for(user: &str) -> Option<String> {
@@ -827,6 +847,7 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
         .create(true)
         .append(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     let _ = chmod_path(path, 0o600);
     Ok(file)

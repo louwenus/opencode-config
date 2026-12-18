@@ -129,6 +129,21 @@ the process still runs as `llm`; the rest of the home stays hidden inside the
 session. Sudo's own authentication (password, forwarded key, fingerprint) is
 separate and unchanged.
 
+### Shared per-workspace OpenCode server
+
+Each launch reuses a stable workspace runtime directory under
+`/run/opencode/workspaces/<key>` (derived from the launcher UID, canonical cwd
+and directory inode). Broker files live in that launcher-owned directory; its
+`state/` subdirectory is the workspace's `XDG_STATE_HOME`. The launcher reuses
+a live workspace broker socket/token there or starts a new persistent broker
+and atomically replaces `launcher.json`; `run-opencode` starts the workspace's
+OpenCode background service detached with `serve --service --port 0` when it
+is not already healthy, then execs the TUI client. Closing the TUI detaches
+the client while the service keeps its private ID-mapped mount namespace;
+launching OpenCode again in the same directory reconnects to that service
+through the workspace `opencode/service.json` and naturally picks up the
+current broker metadata.
+
 Agent instructions are split into a tiny always-loaded pointer
 (`~/.config/opencode/docs/AGENT_RULES.md`, referenced from `opencode.json`
 `instructions`) and an on-demand docs tree under
@@ -184,7 +199,7 @@ How the connection works:
 
 Logs: `~/.local/state/opencode/local-broker.log` and
 `~/.local/state/opencode/local-broker-tunnel.log` on the client; the distant
-broker logs to `/run/opencode/session-*/broker.log` on the server.
+broker logs to `/run/opencode/workspaces/*/broker.log` on the server.
 
 The privileged one-time setup (Rust launcher/distant broker/local broker/sudo
 shim/askpass helper/native `opencode-gui` dialog, `/run/opencode`,

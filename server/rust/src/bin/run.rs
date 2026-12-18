@@ -1,16 +1,186 @@
 //! Run as `llm`: set the launcher environment and exec the real OpenCode.
 use opencode_llm::*;
+use serde_json::Value;
 use std::env;
 use std::ffi::CString;
+use std::fs;
+use std::io;
+use std::net::{SocketAddr, TcpStream};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn pid_alive(pid: i32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn service_port(registration: &Path) -> Option<(i32, u16)> {
+    let data = fs::read(registration).ok()?;
+    let value: Value = serde_json::from_slice(&data).ok()?;
+    let pid = value.get("pid")?.as_i64()?;
+    let pid = i32::try_from(pid).ok()?;
+    let url = value.get("url")?.as_str()?;
+    let rest = url.strip_prefix("http://").unwrap_or(url);
+    let (_, port) = rest.rsplit_once(':')?;
+    let port = port.trim_end_matches('/').parse::<u16>().ok()?;
+    Some((pid, port))
+}
+
+fn tcp_ready(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+fn service_healthy(registration: &Path) -> Option<i32> {
+    let (pid, port) = service_port(registration)?;
+    if pid_alive(pid) && tcp_ready(port) {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
+fn lock_start_file(path: &Path) -> Result<fs::File, String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let fd = file.as_raw_fd();
+    loop {
+        let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
+        if rc == 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(format!("cannot lock {}: {error}", path.display()));
+    }
+}
+
+fn should_ensure_service(rest: &[String]) -> bool {
+    if rest.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--help" | "-h" | "--version" | "--standalone" | "--server"
+        ) || arg.starts_with("--server=")
+    }) {
+        return false;
+    }
+    let first = rest.iter().find(|arg| !arg.starts_with('-'));
+    match first.map(|arg| arg.as_str()) {
+        Some(
+            "service"
+            | "serve"
+            | "auth"
+            | "mcp"
+            | "plugin"
+            | "models"
+            | "upgrade"
+            | "update"
+            | "uninstall"
+            | "completions"
+            | "machine"
+            | "pair"
+            | "acp"
+            | "debug",
+        ) => false,
+        _ => true,
+    }
+}
+
+fn ensure_workspace_service(real: &str, state_dir: &Path) -> Result<(), String> {
+    if !state_dir.is_dir() {
+        return Err(format!("workspace state directory {} is missing", state_dir.display()));
+    }
+    let _lock = lock_start_file(&state_dir.join("service-start.lock"))?;
+    let registration = state_dir.join("opencode").join("service.json");
+    if service_healthy(&registration).is_some() {
+        return Ok(());
+    }
+    if let Some(parent) = registration.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let _ = fs::remove_file(&registration);
+    let log_path = state_dir.join("service.log");
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log_path)
+        .map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
+    let log_err = log
+        .try_clone()
+        .map_err(|e| format!("cannot duplicate {}: {e}", log_path.display()))?;
+    let mut command = Command::new(real);
+    command
+        .args(["serve", "--service", "--port", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err));
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start workspace service: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let child_pid = child.id() as i32;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("workspace service exited during startup: {status}"));
+        }
+        if let Some((pid, port)) = service_port(&registration) {
+            if pid == child_pid && pid_alive(pid) && tcp_ready(port) {
+                // Dropping the Child handle keeps the detached service alive; it
+                // is reparented when the OpenCode client process exits.
+                drop(child);
+                return Ok(());
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "workspace service did not become healthy within 12s; see {}",
+                log_path.display()
+            ));
+        }
+        thread::sleep(Duration::from_millis(75));
+    }
+}
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut launcher_file: Option<String> = None;
     let mut real: Option<String> = None;
     let mut cwd: Option<String> = None;
+    let mut state_dir: Option<String> = None;
     let mut lib = PathBuf::from(LIB);
     let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
@@ -33,6 +203,10 @@ fn main() {
                 if let Some(value) = args.get(i) {
                     lib = PathBuf::from(value);
                 }
+            }
+            "--state-dir" => {
+                i += 1;
+                state_dir = args.get(i).cloned();
             }
             "--" => {
                 rest.extend_from_slice(&args[i + 1..]);
@@ -62,8 +236,10 @@ fn main() {
             .unwrap_or_else(|_| "/".to_string())
     });
     let llm_home = home_for(LLM_USER).unwrap_or_else(|| "/home/llm".to_string());
+    let mut workspace_state: Option<PathBuf> = state_dir.map(PathBuf::from);
     if env::var_os("OPENCODE_SESSION_MAPPING_FAILED").is_some() {
         env::remove_var("OPENCODE_SESSION_MAPPING_FAILED");
+        workspace_state = None;
         let fallback = PathBuf::from(&llm_home);
         if let Err(error) = env::set_current_dir(&fallback) {
             eprintln!(
@@ -76,6 +252,7 @@ fn main() {
         let mut started_in = PathBuf::from(&requested);
         if env::set_current_dir(&started_in).is_err() {
             started_in = PathBuf::from(&llm_home);
+            workspace_state = None;
             if let Err(error) = env::set_current_dir(&started_in) {
                 eprintln!(
                     "opencode: cannot change to {}: {error}",
@@ -97,6 +274,7 @@ fn main() {
                 info.user
             );
             let _ = env::set_current_dir(&llm_home);
+            workspace_state = None;
         }
     }
 
@@ -104,6 +282,9 @@ fn main() {
     env::set_var("OPENCODE_LAUNCHER_USER", &info.user);
     env::set_var("OPENCODE_LAUNCHER_UID", info.uid.to_string());
     env::set_var("OPENCODE_SESSION_DIR", &info.session_dir);
+    if let Some(state) = &workspace_state {
+        env::set_var("XDG_STATE_HOME", state);
+    }
     let path = env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
     env::set_var("PATH", format!("{}/bin:{path}", lib.display()));
     if let Some(display) = &info.display {
@@ -116,9 +297,17 @@ fn main() {
             env::set_var("XAUTHORITY", xauthority);
         }
     }
-    if let Some(wayland) = &info.wayland_display {
+    if let Some(wayland_display) = &info.wayland_display {
         if env::var_os("WAYLAND_DISPLAY").is_none() {
-            env::set_var("WAYLAND_DISPLAY", wayland);
+            env::set_var("WAYLAND_DISPLAY", wayland_display);
+        }
+    }
+
+    if let Some(state) = &workspace_state {
+        if should_ensure_service(&rest) {
+            if let Err(error) = ensure_workspace_service(&real, state) {
+                eprintln!("opencode: warning: workspace service unavailable: {error}");
+            }
         }
     }
 

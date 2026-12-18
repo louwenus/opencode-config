@@ -31,20 +31,26 @@ If you have no rustup default at all, nightly is used for both.
 | `/usr/local/lib/opencode/session-run` | setuid-root Rust helper: ID-maps a project under the launcher's home for the session, then drops to `llm` |
 | `/usr/local/lib/opencode/askpass.sh` | visual/TTY sudo password helper |
 | `/home/llm/.config/opencode/docs/` | on-demand agent docs (index, sudo, sudo-debug, platform, hosts) |
-| `/run/opencode` | per-session sockets/tokens; created at boot |
+| `/run/opencode` | sticky shared runtime; stable per-workspace dirs under `/run/opencode/workspaces/<key>` keep launcher-only broker files separate from the `state/` workspace `XDG_STATE_HOME`; created at boot |
 | `/etc/sudoers.d/50-llm` | `%llm ALL=(llm) NOPASSWD: ALL` |
 | `tmp-ram` (optional) | RAM-backed `/tmp`, disk shadow at `/var/tmp/tmp-shadow` |
 
-The wrapper starts a broker as the human user, then execs the real OpenCode as
-`llm`. When launched in a directory strictly below the launcher's home (but
-not the home directory itself), it uses the setuid `session-run` helper to
-create a private mount namespace with an ID-mapped view of that directory:
-the launcher UID/GID and `llm` UID/GID are swapped, so files created through
-the mount are stored on disk owned by the launcher while the process still runs
-as `llm`. The rest of the launcher's home is hidden inside that namespace;
-commands run through the broker still see the real home. If the helper or
-ID-mapped mounts are unavailable, the wrapper falls back to the normal
-`sudo -u llm` launch. The agent's `sudo` shim sends requests to that broker. The broker shows
+The wrapper starts (or reuses) a persistent broker as the human user in the
+workspace's stable runtime directory, then execs the real OpenCode as `llm`.
+When launched in a directory strictly below the launcher's home (but not the
+home directory itself), it uses the setuid `session-run` helper to create a
+private mount namespace with an ID-mapped view of that directory: the launcher
+UID/GID and `llm` UID/GID are swapped, so files created through the mount are
+stored on disk owned by the launcher while the process still runs as `llm`.
+The rest of the launcher's home is hidden inside that namespace; commands run
+through the broker still see the real home. `run-opencode` starts one shared
+OpenCode background service per workspace (`serve --service --port 0`) in a
+detached session with `XDG_STATE_HOME` pointing at its `state/` subdirectory;
+closing the TUI leaves the service attached to its private mount namespace,
+and a later launch in the same directory reconnects to it through the stable
+workspace `service.json` and broker metadata. If the helper or ID-mapped mounts
+are unavailable, the wrapper falls back to the normal `sudo -u llm` launch. The
+agent's `sudo` shim sends requests to that broker. The broker shows
 the actual command (not the sudo wrapper arguments) and offers **Approve once**,
 **Deny**, **Accept for 10 min**. If the session cwd is not enterable by the
 launcher (normally `/home/llm`), the command runs in the launcher's home

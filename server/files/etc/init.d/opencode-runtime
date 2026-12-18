@@ -7,9 +7,10 @@ depend() {
 
 start() {
     ebegin "Creating /run/opencode"
-    mkdir -p /run/opencode
-    chown root:llm /run/opencode
-    chmod 2770 /run/opencode
+    mkdir -p /run/opencode /run/opencode/workspaces
+    chown root:llm /run/opencode /run/opencode/workspaces
+    chmod 3770 /run/opencode
+    chmod 3770 /run/opencode/workspaces
     eend $?
 }
 

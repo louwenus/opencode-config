@@ -58,6 +58,9 @@ setup_local_broker() {
     elif [ ! -x "$LOCAL_GUI_BIN" ]; then
         warn "no native dialog binary available; broker will fall back to zenity/yad/kdialog"
     fi
+    if [ ! -x "$LOCAL_TUNNEL_DAEMON_BIN" ]; then
+        warn "no tunnel daemon binary available (cargo missing and no server copy); llm-tunnel may be unavailable"
+    fi
 
     detect_server_home
     REMOTE_SOCKET="$SERVER_HOME/.local/state/opencode/local-broker-remote.sock"
