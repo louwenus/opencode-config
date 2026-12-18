@@ -12,7 +12,8 @@
 //      the installed file (new files are always copied). This means after a
 //      `git pull` in the repo, the next OpenCode start refreshes ~/.config/opencode
 //      without rerunning install.sh. Per-host files (local.key, service.json,
-//      launcher.md, instructions in opencode.json, repo.path) are preserved.
+//      local-broker.conf, llm-tunnel.json, repo.path, non-managed instructions
+//      in opencode.json) are preserved.
 //      Older repo files never overwrite newer installed files, so a stale
 //      server checkout cannot downgrade a freshly synced config.
 //   3. If autoFetch is on (throttled by fetchIntervalHours), runs `git fetch`
@@ -173,17 +174,21 @@ function shouldSkip(rel: string): boolean {
 function desiredContent(rel: string, srcPath: string, dstPath: string): Buffer {
   const raw = readFileSync(srcPath)
   if (rel.split(sep).join("/") !== "opencode.json") return raw
-  if (!existsSync(dstPath)) return raw
   try {
     const incoming = JSON.parse(raw.toString("utf8"))
-    const existing = JSON.parse(readFileSync(dstPath, "utf8"))
-    if (Array.isArray(existing.instructions) && existing.instructions.length > 0) {
-      if (!Array.isArray(incoming.instructions)) {
-        incoming.instructions = existing.instructions
-      } else {
-        incoming.instructions = Array.from(new Set([...incoming.instructions, ...existing.instructions]))
+    const existing = existsSync(dstPath) ? JSON.parse(readFileSync(dstPath, "utf8")) : {}
+    const merged: string[] = []
+    for (const source of [incoming.instructions, existing.instructions]) {
+      if (!Array.isArray(source)) continue
+      for (const path of source) {
+        if (typeof path !== "string") continue
+        if (path === "launcher.md" || path.endsWith("/launcher.md")) continue
+        if (!merged.includes(path)) merged.push(path)
       }
     }
+    const desiredDoc = join(INSTALL_DIR, "docs", "AGENT_RULES.md")
+    if (!merged.includes(desiredDoc)) merged.push(desiredDoc)
+    incoming.instructions = merged
     return Buffer.from(`${JSON.stringify(incoming, null, 2)}\n`)
   } catch {
     return raw

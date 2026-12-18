@@ -73,21 +73,6 @@ output with a script is worth more than one that writes more prose.
 - Keep private material local. Never pass private files to
   `bigpickle`.
 
-## Environment
-
-- Identify the host first: `hostname` or `cat /etc/hostname`.
-  Topology: `~/remote/README.md`. Services and models:
-  `~/RUNBOOK.md`.
-- Use plain `sudo <command>` when root is needed; the user confirms
-  interactively. Never use `sudo -n`: it fails unless a NOPASSWD rule
-  exists, and the failure is not a hint that root is unavailable.
-- Install tools from the distro repositories instead of unpacking
-  archives by hand: `sudo pacman -S` on Artix/Arch, `sudo apt-get
-  install` on Ubuntu. If a package exists, ask for the real install.
-- If root work is needed and the user is away: batch every pending
-  root command, run them together after confirmation, and never loop
-  on sudo prompts.
-
 ## Checkpoints (all runs)
 - At about half your time budget, list your running children. Abandon any child
   that has produced no new file or reply for 10 minutes; use what it wrote.

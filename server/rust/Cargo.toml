@@ -29,6 +29,10 @@ name = "opencode-run"
 path = "src/bin/run.rs"
 
 [[bin]]
+name = "opencode-session-run"
+path = "src/bin/session_run.rs"
+
+[[bin]]
 name = "opencode-local-broker"
 path = "src/bin/local_broker.rs"
 

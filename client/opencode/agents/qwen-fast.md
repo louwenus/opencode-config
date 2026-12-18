@@ -41,11 +41,3 @@ return a compact result. You do not talk to the user directly.
   counts, caveats. Never paste whole files or the whole report.
 - Escalate to the orchestrator for architecture decisions, unclear
   requirements, or repeated failed attempts.
-
-## Environment
-
-- Identify the host first: `hostname`. Services and models:
-  `~/RUNBOOK.md`.
-- Root sudo is interactive and needs the user. Use plain
-  `sudo <command>`; never probe with `sudo -n`, and do not loop on it.
-- Use distro packages when a tool is needed, not hand-unpacked archives.

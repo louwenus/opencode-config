@@ -28,15 +28,27 @@ If you have no rustup default at all, nightly is used for both.
 | `/usr/local/lib/opencode/askpass-client` | forwards sudo password prompts to the local broker |
 | `/usr/local/lib/opencode/bin/sudo` | Rust `sudo` shim for the `llm` agent |
 | `/usr/local/lib/opencode/run-opencode` | Rust helper: switches to `llm`, sets launcher env |
+| `/usr/local/lib/opencode/session-run` | setuid-root Rust helper: ID-maps a project under the launcher's home for the session, then drops to `llm` |
 | `/usr/local/lib/opencode/askpass.sh` | visual/TTY sudo password helper |
-| `/usr/local/lib/opencode/launcher.md` | agent instructions |
+| `/home/llm/.config/opencode/docs/` | on-demand agent docs (index, sudo, sudo-debug, platform, hosts) |
 | `/run/opencode` | per-session sockets/tokens; created at boot |
 | `/etc/sudoers.d/50-llm` | `%llm ALL=(llm) NOPASSWD: ALL` |
 | `tmp-ram` (optional) | RAM-backed `/tmp`, disk shadow at `/var/tmp/tmp-shadow` |
 
 The wrapper starts a broker as the human user, then execs the real OpenCode as
-`llm`. The agent's `sudo` shim sends requests to that broker. The broker shows
-the exact command and offers **Approve once**, **Deny**, **Accept for 10 min**.
+`llm`. When launched in a directory strictly below the launcher's home (but
+not the home directory itself), it uses the setuid `session-run` helper to
+create a private mount namespace with an ID-mapped view of that directory:
+the launcher UID/GID and `llm` UID/GID are swapped, so files created through
+the mount are stored on disk owned by the launcher while the process still runs
+as `llm`. The rest of the launcher's home is hidden inside that namespace;
+commands run through the broker still see the real home. If the helper or
+ID-mapped mounts are unavailable, the wrapper falls back to the normal
+`sudo -u llm` launch. The agent's `sudo` shim sends requests to that broker. The broker shows
+the actual command (not the sudo wrapper arguments) and offers **Approve once**,
+**Deny**, **Accept for 10 min**. If the session cwd is not enterable by the
+launcher (normally `/home/llm`), the command runs in the launcher's home
+instead of failing with a permission error.
 The 10-minute window is separate from sudo's own authentication cache; sudo may
 still prompt through the launcher's configured key/touch/password flow.
 
@@ -82,7 +94,7 @@ behaviour.
    `sudo -u llm cat /home/llm/.config/opencode/local.key`, checks the
    server-side setup, syncs the same OpenCode config to
    `/home/llm/.config/opencode` on the server (the on-server setup, preserving
-   `local.key`/`launcher.md`), and installs/starts the local approval broker.
+   `local.key`), and installs/starts the local approval broker.
 3. Reconnect normally (no `ssh -X` needed):
    ```sh
    ssh <server>
@@ -95,23 +107,29 @@ behaviour.
 
 ## Agent behaviour
 
-The agent is told (via `launcher.md` in `opencode.json` instructions):
-
-- `sudo -u "$OPENCODE_LAUNCHER_USER" -- <cmd>` runs as the launcher.
-- `sudo -- <cmd>` runs as root, only if the launcher is in `wheel`.
-- The launcher sees the exact command and must approve it.
+The always-loaded pointer is `docs/AGENT_RULES.md` in `opencode.json`
+`instructions`; the full docs live under `~/.config/opencode/docs/` and are
+read on demand. The short sudo doc tells the agent that the broker/shim
+provides `sudo -u "$OPENCODE_LAUNCHER_USER" -- <cmd>` (the launcher),
+`sudo -- <cmd>` (root), and `sudo -u <user> -- <cmd>` for another account such
+as `serv`, when the launcher's real sudo rules allow it. There is no
+distro-specific `wheel`/`sudo` group pre-check: sudo itself enforces
+authorization and authentication. The launcher sees the exact command and must
+approve it; `-p "reason"` comments are shown with the request.
 
 The shim understands `-u`/`--user`, `-n`/`--non-interactive`, `-p`/`--prompt`,
 `-D`/`--chdir`, `-b`/`--background`, `-E`/`--preserve-env`, and `--no-tty`.
 `-A`/`-S` are ignored because the broker owns the authentication UX. sudo's
 `-T`/`--command-timeout` value is parsed and ignored; the shim does not enforce
 a timeout. Dangerous identity/tty options (`-i`, `-s`, `-l`, `-g`, `-U`, ...)
-are refused.
+are refused. Detailed behavior and diagnostics are kept in
+`docs/sudo-debug.md`.
 
 Unsupported/dangerous sudo options are refused. The broker reuses unknown
-options via `sudo -u <launcher> ...` / `sudo ...` and prints the whole command
-in the approval prompt; for a non-wheel launcher, only direct commands are
-allowed (harmless `-H`/`--set-home` is ignored).
+options via `sudo -u <target> ...` / `sudo ...`, but the approval prompt shows
+only the actual command that will run (with `-p` comment text shown separately);
+running as the launcher only allows direct commands (harmless
+`-H`/`--set-home` is ignored).
 
 ## Local broker / distant broker approval
 
@@ -128,9 +146,10 @@ and `opencode-local-broker-tunnel`, and wires the ensure script into the SSH
 prompt, `askpass.sh` runs `/usr/local/lib/opencode/askpass-client`, which asks
 the local broker for the password over the same forwarded socket and shows the
 native `opencode-gui password` dialog (falling back to `zenity`/`kdialog`/`yad`).
-Cancelling fails sudo authentication; an unavailable local broker/display
-falls back to the server-side GUI/TTY askpass. Set
-`OPENCODE_LOCAL_BROKER_DISABLED=1` to bypass it.
+Cancelling fails sudo authentication; if sudo authenticates another way (such
+as fingerprint) the dialog closes when sudo starts the command or exits. An
+unavailable local broker/display falls back to the server-side GUI/TTY askpass.
+Set `OPENCODE_LOCAL_BROKER_DISABLED=1` to bypass it.
 
 ## Why not automate this in install.sh?
 
@@ -146,7 +165,7 @@ above if not.
 ## Testing
 
 For component tests only, the launcher honours `OPENCODE_RUN_DIR`,
-`OPENCODE_LIB` and `OPENCODE_SUDO_BIN`, the broker accepts
+`OPENCODE_LIB`, `OPENCODE_SESSION_HELPER` and `OPENCODE_SUDO_BIN`, the broker accepts
 `--test-approve approve|deny|10min`, and the local broker accepts
 `--socket PATH --pid-file PATH --test-approve approve|deny|10min|unavailable`
 and `--test-askpass PASSWORD`.

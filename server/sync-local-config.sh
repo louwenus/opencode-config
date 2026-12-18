@@ -6,8 +6,8 @@
 #   - a local llm-readable repo snapshot at ~llm/remote (so the config-update
 #     plugin can auto-sync/warn there too)
 #
-# Per-host files (local.key, service.json, launcher.md, local-broker.conf,
-# llm-tunnel.json, repo.path and instructions in opencode.json) are preserved.
+# Per-host files (local.key, service.json, local-broker.conf, llm-tunnel.json,
+# repo.path and non-managed entries in instructions) are preserved.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,7 +38,7 @@ fi
 
 sync_bundle_to_dir() {
     local dest="$1"
-    mkdir -p "$dest" "$dest/agents" "$dest/plugins"
+    mkdir -p "$dest" "$dest/agents" "$dest/plugins" "$dest/docs"
 
     local old_cfg=""
     if [ -f "$dest/opencode.json" ]; then
@@ -55,30 +55,41 @@ sync_bundle_to_dir() {
         fi
     done
 
-    # Preserve per-host instructions (e.g. llm launcher.md) from the old config.
-    if [ -n "$old_cfg" ] && [ -f "$dest/opencode.json" ] && command -v python3 >/dev/null 2>&1; then
-        python3 - "$dest/opencode.json" "$old_cfg" <<'PY'
+    # Preserve non-managed instructions while pointing at the installed docs.
+    if [ -f "$dest/opencode.json" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$dest/opencode.json" "$old_cfg" "$dest/docs/AGENT_RULES.md" <<'PY'
 import json, os, sys
-cfg, old = sys.argv[1], sys.argv[2]
+cfg, old, doc = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     with open(cfg, encoding="utf-8") as fh:
         new = json.load(fh)
-    with open(old, encoding="utf-8") as fh:
-        prev = json.load(fh)
-    prev_instr = prev.get("instructions")
-    if isinstance(prev_instr, list) and prev_instr:
-        new_instr = new.get("instructions")
-        if not isinstance(new_instr, list):
-            new["instructions"] = prev_instr
-        else:
-            new["instructions"] = list(dict.fromkeys([*new_instr, *prev_instr]))
-    tmp = cfg + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(new, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, cfg)
 except Exception:
-    pass
+    sys.exit(0)
+prev = {}
+if old and os.path.exists(old):
+    try:
+        with open(old, encoding="utf-8") as fh:
+            prev = json.load(fh)
+    except Exception:
+        prev = {}
+def is_old_launcher(path):
+    return isinstance(path, str) and (path == "launcher.md" or path.endswith("/launcher.md"))
+merged = []
+for source in (new.get("instructions"), prev.get("instructions")):
+    if not isinstance(source, list):
+        continue
+    for path in source:
+        if not isinstance(path, str) or is_old_launcher(path) or path in merged:
+            continue
+        merged.append(path)
+if doc not in merged:
+    merged.append(doc)
+new["instructions"] = merged
+tmp = cfg + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(new, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp, cfg)
 PY
         chmod 644 "$dest/opencode.json"
     fi
@@ -106,6 +117,22 @@ PY
         if [ ! -f "$dest/plugins/$base" ] || ! cmp -s "$f" "$dest/plugins/$base"; then
             cp "$f" "$dest/plugins/$base"
             chmod 644 "$dest/plugins/$base"
+        fi
+    done
+    for f in "$SRC"/docs/*; do
+        [ -e "$f" ] || continue
+        base="$(basename "$f")"
+        if [ ! -f "$dest/docs/$base" ] || ! cmp -s "$f" "$dest/docs/$base"; then
+            cp "$f" "$dest/docs/$base"
+            if [ -x "$f" ]; then chmod 755 "$dest/docs/$base"; else chmod 644 "$dest/docs/$base"; fi
+        fi
+    done
+    for f in "$dest"/docs/*; do
+        [ -e "$f" ] || continue
+        base="$(basename "$f")"
+        if [ ! -e "$SRC/docs/$base" ]; then
+            rm -f "$f"
+            log "removed stale doc: $base"
         fi
     done
 

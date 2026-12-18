@@ -29,14 +29,3 @@ running Qwen4-35B-A3B GSQ-RCO IQ3_XXS with a 64K window.
 - Escalate to `bigpickle` or the `orchestrator` primary for
   architecture, ambiguous requirements, or repeated failures.
 - Never send private files to `bigpickle`.
-
-## Environment
-
-- Identify the host first: `hostname` or `cat /etc/hostname`.
-  Topology: `~/remote/README.md`. Services and models:
-  `~/RUNBOOK.md`.
-- Root sudo is interactive only: the user confirms locally. Use
-  plain `sudo <command>`. `sudo -n` works only for rules the user
-  installed explicitly; a failure is not proof that root is absent.
-- Prefer distro packages over hand-unpacked toolchains: `pacman -S`
-  on Artix/Arch, `apt-get install` on Ubuntu.

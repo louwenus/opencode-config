@@ -59,8 +59,8 @@ rerunning `install.sh`: on startup it finds the repo checkout
 `/home/llm/remote`, or a parent of cwd), copies any `client/opencode` file
 whose repo mtime is newer than the installed file (new files are always
 copied), leaves per-host files (`local.key`, `repo.path`, `service.json`,
-`launcher.md`, `local-broker.conf`, `llm-tunnel.json`) in place, and merges
-`opencode.json` `instructions`. A stale checkout never overwrites a newer
+`local-broker.conf`, `llm-tunnel.json`) in place, and merges `opencode.json`
+`instructions`. A stale checkout never overwrites a newer
 installed file. It also runs a throttled
 `git fetch` asynchronously and logs / desktop-notifies when the current branch
 is behind its upstream (the repo is not auto-pulled). Configure via
@@ -108,16 +108,31 @@ as `llm`. The agent can ask to run a command as the human who launched it:
 sudo -u "$OPENCODE_LAUNCHER_USER" -- <command...>
 ```
 
-or as root, if the launcher is in `wheel`:
+or as root, when the launcher's sudo rules allow it:
 
 ```sh
 sudo -- <command...>
 ```
 
-The broker shows the exact command and offers Approve once / Deny / Accept for
-10 min. Sudo's own authentication (password, forwarded key, fingerprint) is
-separate and unchanged. The agent instructions are installed as
-`~llm/.config/opencode/launcher.md` and referenced from `opencode.json`.
+Other accounts (for example `serv`) are allowed via `sudo -u <user> -- ...`
+when the launcher's sudo rules permit it, with the same approval and
+authentication path. The broker shows the exact command (not the sudo wrapper
+arguments) and offers Approve once / Deny / Accept for 10 min. Commands
+requested without an explicit `-D <dir>` run in the launcher's home when the
+session cwd (`/home/llm`) is not enterable by the launcher. When launched in a
+directory strictly below the launcher's home, a setuid-root `session-run`
+helper exposes just that subtree through a private ID-mapped mount
+(launcher UID/GID ↔ `llm` UID/GID), so new files remain launcher-owned while
+the process still runs as `llm`; the rest of the home stays hidden inside the
+session. Sudo's own authentication (password, forwarded key, fingerprint) is
+separate and unchanged.
+
+Agent instructions are split into a tiny always-loaded pointer
+(`~/.config/opencode/docs/AGENT_RULES.md`, referenced from `opencode.json`
+`instructions`) and an on-demand docs tree under
+`~/.config/opencode/docs/` (`README.md` index, `sudo.md`, `sudo-debug.md`,
+`platform.md`, `hosts.md`, `detect-env.sh`). Agents read only the doc matching
+the task; sudo/platform details are not kept in every agent prompt.
 
 ### Local approval broker (no laggy ssh -X)
 
@@ -157,9 +172,10 @@ How the connection works:
   local broker, which shows the native `opencode-gui password` dialog (falling
   back to `zenity`, `kdialog`, or `yad`) locally and returns the password only
   to sudo on the server over the same encrypted/private path.
-  Cancelling the dialog fails sudo authentication; if the local broker or
-  display is unavailable, `askpass.sh` falls back to its server-side GUI/TTY
-  prompt.
+  Cancelling the dialog fails sudo authentication; if sudo authenticates another
+  way (for example by fingerprint) the dialog is dismissed automatically when
+  sudo no longer needs the password. If the local broker or display is
+  unavailable, `askpass.sh` falls back to its server-side GUI/TTY prompt.
 - If the local broker is not running, has no local display, or is disabled with
   `OPENCODE_LOCAL_BROKER_DISABLED=1`, the distant broker logs it and falls back
   to its own display/TTY prompt.
@@ -188,9 +204,10 @@ the `llm` account. See [`server/README.md`](server/README.md).
 
 The client `install.sh` **does** sync the OpenCode config to the on-server
 `llm` account (`/home/llm/.config/opencode`) over SSH as soon as the client
-user is in group `llm` on the server, preserving `local.key`, `launcher.md`
-and `service.json` and re-adding the `launcher.md` instructions. It also
-installs the local approval broker on the client. The on-server OpenCode config
+user is in group `llm` on the server, preserving `local.key` and
+`service.json` and pointing `instructions` at the installed
+`docs/AGENT_RULES.md`. It also installs the local approval broker on the
+client. The on-server OpenCode config
 and the local human OpenCode config therefore come from the same bundle.
 
 ## Install
@@ -285,8 +302,9 @@ manages the server `llm` account. It prints the cleanup commands
 ## Toolchains and packages
 
 Install tools from the distro repositories; do not unpack `.deb` or
-`.pkg.tar.zst` files by hand when a package exists. `sudo` is plain
-interactive sudo (the user confirms through the forwarded agent).
+`.pkg.tar.zst` files by hand when a package exists. Agent `sudo` uses the
+broker/shim described above (the launcher approves through the forwarded
+dialog); see `client/opencode/docs/sudo.md` for the short agent-facing rules.
 
 - AVR firmware builds (rust-keyboard, and the oracle at
   `~/audits/rust-keyboard/repo`): `avr-gcc`, `avr-binutils` and `avr-libc`
@@ -310,18 +328,19 @@ interactive sudo (the user confirms through the forwarded agent).
 ## Layout
 
 ```
-HOSTS.md             # machine topology + reachability rules
+HOSTS.md             # pointer to client/opencode/docs/hosts.md
 client/opencode/
   opencode.json      # static unified config (one provider, agents, plugins)
   dcp.jsonc          # dcp plugin settings
   agents/            # precise, orchestrator, qwen, qwen-fast, verifier
                      # (bigpickle and deepseek are defined in opencode.json)
+  docs/              # on-demand agent docs: index, sudo, sudo-debug, platform, hosts
   plugins/           # host-setup.ts, llm-tunnel.ts, config-update.ts, notify.ts, rtk.ts
 client/bin/          # checked-in local broker helper scripts (ensure/tunnel)
 install.sh           # client/local-llm installer (+ backup, key fetch, ./log)
 server/
   rust/              # Rust launcher, brokers, native GUI dialog (egui/wgpu), askpass, sudo shim
-  files/             # askpass, launcher.md, /run + tmp-ram boot files
+  files/             # askpass, /run + tmp-ram boot files
   install-lib/       # sourced installer modules (remote, local broker, local llm, tmp)
   install-server.sh  # one-time setup (builds as you, sudo for root steps)
   install-llm-config.sh # install/sync config into the llm account on a host

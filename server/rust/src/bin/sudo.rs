@@ -2,8 +2,9 @@
 //!
 //! The llm agent calls this instead of /usr/bin/sudo. It forwards the request
 //! to the per-session broker running as the human who launched OpenCode; the
-//! broker shows the exact command and asks for approval. Only the launcher
-//! account and root (if the launcher is in wheel) are valid targets.
+//! broker shows the exact command and asks for approval, then enforces the
+//! target/authentication rules (launcher directly; root or another account
+//! allowed by the launcher's real sudo rules).
 use opencode_llm::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -197,11 +198,8 @@ fn main() {
     let mut parsed = parse_args(&env::args().skip(1).collect::<Vec<_>>());
     let target = match parsed.target.as_deref() {
         None | Some("root") => "root".to_string(),
-        Some(name) if name == info.user => info.user.clone(),
-        Some(_name) => die(&format!(
-            "only the launcher ({}) or root may be targeted",
-            info.user
-        )),
+        Some(name) if valid_target_user(name) => name.to_string(),
+        Some(name) => die(&format!("invalid sudo target user: {name:?}")),
     };
     if parsed.command.is_empty() {
         die("no command given");

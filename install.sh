@@ -157,6 +157,42 @@ single_quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+ensure_agent_instructions() {
+    local cfg="$1" doc="$2"
+    if ! command -v python3 >/dev/null 2>&1; then
+        warn "python3 not found; add $doc to the instructions array in $cfg manually"
+        return 0
+    fi
+    python3 - "$cfg" "$doc" <<'PY'
+import json, os, sys
+cfg, doc = sys.argv[1], sys.argv[2]
+try:
+    with open(cfg, encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception:
+    sys.exit(0)
+instructions = data.get("instructions")
+if not isinstance(instructions, list):
+    instructions = []
+def is_old_launcher(path):
+    return isinstance(path, str) and (path == "launcher.md" or path.endswith("/launcher.md"))
+cleaned = []
+for path in instructions:
+    if is_old_launcher(path) or path in cleaned:
+        continue
+    cleaned.append(path)
+if doc not in cleaned:
+    cleaned.append(doc)
+data["instructions"] = cleaned
+tmp = cfg + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp, cfg)
+PY
+    chmod 644 "$cfg"
+}
+
 # --- helper modules ------------------------------------------------------
 # shellcheck source=server/install-lib/remote-setup.sh
 . "$SCRIPT_DIR/server/install-lib/remote-setup.sh"
@@ -174,7 +210,7 @@ if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
     cp -a "$DEST/." "$BACKUP/"
     log "backed up existing config -> $BACKUP"
 fi
-mkdir -p "$DEST/agents" "$DEST/plugins"
+mkdir -p "$DEST/agents" "$DEST/plugins" "$DEST/docs"
 cp "$SRC/opencode.json" "$DEST/opencode.json"
 cp "$SRC/dcp.jsonc" "$DEST/dcp.jsonc"
 
@@ -192,6 +228,20 @@ done
 for f in "$SRC"/plugins/*.ts; do
     cp "$f" "$DEST/plugins/$(basename "$f")"
 done
+for f in "$SRC"/docs/*; do
+    [ -e "$f" ] || continue
+    cp "$f" "$DEST/docs/$(basename "$f")"
+    if [ -x "$f" ]; then chmod 755 "$DEST/docs/$(basename "$f")"; else chmod 644 "$DEST/docs/$(basename "$f")"; fi
+done
+for f in "$DEST"/docs/*; do
+    [ -e "$f" ] || continue
+    base="$(basename "$f")"
+    if [ ! -e "$SRC/docs/$base" ]; then
+        rm -f "$f"
+        log "removed stale doc: docs/$base"
+    fi
+done
+ensure_agent_instructions "$DEST/opencode.json" "$DEST/docs/AGENT_RULES.md"
 printf '%s\n' "$SCRIPT_DIR" >"$DEST/repo.path"
 chmod 644 "$DEST/repo.path"
 
@@ -301,8 +351,7 @@ if [ "$SERVER_CONFIG" = yes ]; then
             remote_sync_cmd='set -eu; tmp=$(mktemp -d /tmp/opencode-sync.XXXXXX); trap '\''rm -rf "$tmp"'\'' EXIT; tar -C "$tmp" -xf -; chmod -R a+rX "$tmp"; bash "$tmp/server/install-llm-config.sh" --source "$tmp/client/opencode" --stamp '"$(single_quote "$STAMP")"
             if tar -C "$SCRIPT_DIR" -cf - \
                 client/opencode \
-                server/install-llm-config.sh \
-                server/files/usr/local/lib/opencode/launcher.md |
+                server/install-llm-config.sh |
                 ssh_srv "$remote_sync_cmd"; then
                 log "on-server llm OpenCode config updated on $SERVER"
             else

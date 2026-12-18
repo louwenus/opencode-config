@@ -178,7 +178,6 @@ pub struct LauncherInfo {
     pub user: String,
     pub uid: u32,
     pub gid: u32,
-    pub wheel: bool,
     pub token: String,
     pub socket: String,
     pub session_dir: String,
@@ -206,6 +205,7 @@ pub struct Passwd {
     pub uid: u32,
     pub gid: u32,
     pub home: String,
+    pub shell: String,
 }
 
 pub fn now_secs() -> u64 {
@@ -263,6 +263,7 @@ pub fn passwd_by_name(name: &str) -> Option<Passwd> {
             uid: pwd.pw_uid,
             gid: pwd.pw_gid,
             home: copy_c_string(pwd.pw_dir),
+            shell: copy_c_string(pwd.pw_shell),
         });
     }
 }
@@ -294,6 +295,7 @@ pub fn passwd_by_uid(uid: u32) -> Option<Passwd> {
             uid: pwd.pw_uid,
             gid: pwd.pw_gid,
             home: copy_c_string(pwd.pw_dir),
+            shell: copy_c_string(pwd.pw_shell),
         });
     }
 }
@@ -370,6 +372,18 @@ pub fn current_username() -> Option<String> {
     passwd_by_uid(uid).map(|p| p.name)
 }
 
+/// Syntactically valid sudo target user name. The broker additionally checks
+/// that the account exists; names starting with `-` are rejected so a target
+/// can never be mistaken for an option.
+pub fn valid_target_user(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && !name.starts_with('-')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'$')
+        })
+}
+
 pub fn llm_ids() -> Option<(u32, u32)> {
     let pw = passwd_by_name(LLM_USER)?;
     let gid = group_by_name(LLM_USER).unwrap_or(pw.gid);
@@ -437,20 +451,69 @@ pub fn has_display() -> bool {
         .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
+pub enum DialogOutcome {
+    Output(Output),
+    /// The requester closed its socket while the dialog was open.
+    Cancelled,
+    /// The dialog could not start, timed out, or failed to wait.
+    Failed,
+}
+
+/// True when the process on the other end of the socket has closed it.
+pub fn peer_disconnected(stream: &UnixStream) -> bool {
+    let mut byte = 0u8;
+    let rc = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            &mut byte as *mut u8 as *mut libc::c_void,
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if rc == 0 {
+        return true;
+    }
+    if rc < 0 {
+        let code = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if code == libc::EAGAIN || code == libc::EINTR {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
 /// Run a dialog command, capturing stdout/stderr and killing it after
-/// PROMPT_TIMEOUT. Used by both brokers for the native and fallback dialogs.
-pub fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
-    let mut child = Command::new(&argv[0])
+/// PROMPT_TIMEOUT. When `peer` is given, the dialog is also killed as soon as
+/// the requesting connection closes (for example when sudo authenticated via
+/// fingerprint and no longer needs the password prompt).
+pub fn run_dialog_cancellable(
+    argv: &[String],
+    title: Option<&str>,
+    peer: Option<&UnixStream>,
+) -> DialogOutcome {
+    let mut child = match Command::new(&argv[0])
         .args(&argv[1..])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .ok()?;
+    {
+        Ok(child) => child,
+        Err(_) => return DialogOutcome::Failed,
+    };
     if let Some(title) = title {
         popup_sway_window(title);
     }
-    let stdout = child.stdout.take()?;
-    let stderr = child.stderr.take()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return DialogOutcome::Failed;
+    };
+    let Some(stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return DialogOutcome::Failed;
+    };
     let out_thread = thread::spawn(move || {
         let mut data = Vec::new();
         let mut reader = stdout;
@@ -465,30 +528,80 @@ pub fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
     });
     let start = Instant::now();
     let status = loop {
+        if let Some(peer) = peer {
+            if peer_disconnected(peer) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return DialogOutcome::Cancelled;
+            }
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if start.elapsed() > Duration::from_secs(PROMPT_TIMEOUT) {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return None;
+                    return DialogOutcome::Failed;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return DialogOutcome::Failed;
             }
         }
     };
-    let stdout = out_thread.join().ok()?;
-    let stderr = err_thread.join().ok()?;
-    Some(Output {
+    let Ok(stdout) = out_thread.join() else {
+        return DialogOutcome::Failed;
+    };
+    let Ok(stderr) = err_thread.join() else {
+        return DialogOutcome::Failed;
+    };
+    DialogOutcome::Output(Output {
         status,
         stdout,
         stderr,
     })
+}
+
+/// Run a dialog command, capturing stdout/stderr and killing it after
+/// PROMPT_TIMEOUT. Used by both brokers for the native and fallback dialogs.
+pub fn run_dialog(argv: &[String], title: Option<&str>) -> Option<Output> {
+    match run_dialog_cancellable(argv, title, None) {
+        DialogOutcome::Output(output) => Some(output),
+        _ => None,
+    }
+}
+
+/// True when a directory exists and the current (broker) user may chdir into it.
+pub fn is_enterable_dir(path: &Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::access(cpath.as_ptr(), libc::X_OK) == 0 }
+}
+
+/// Resolve the directory in which a broker command should run. A request
+/// coming from the llm session often carries `/home/llm` as its cwd, which the
+/// launcher user cannot enter; fall back to the launcher's home (or `/`).
+pub fn command_workdir(requested: &str, launcher: &str) -> PathBuf {
+    if !requested.is_empty() {
+        let path = Path::new(requested);
+        if is_enterable_dir(path) {
+            return path.to_path_buf();
+        }
+    }
+    if let Some(home) = home_for(launcher) {
+        let path = PathBuf::from(home);
+        if is_enterable_dir(&path) {
+            return path;
+        }
+    }
+    PathBuf::from("/")
 }
 
 /// Return the uid of the process on the other end of a Unix socket.

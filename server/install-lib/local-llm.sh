@@ -61,6 +61,13 @@ setup_local_llm() {
             run_root "remove stale llm agent file: agents/$base" rm -f "$f"
         fi
     done
+    for f in "$lcfg"/docs/*; do
+        [ -e "$f" ] || continue
+        base="$(basename "$f")"
+        if [ ! -e "$SRC/docs/$base" ]; then
+            run_root "remove stale llm doc: docs/$base" rm -f "$f"
+        fi
+    done
     run_root "fix llm config ownership" chown -R llm:llm "$lcfg"
     log "installed OpenCode config into $lcfg"
 
