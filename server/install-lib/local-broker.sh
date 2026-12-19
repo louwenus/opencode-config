@@ -182,6 +182,65 @@ ensure_ssh_host_config() {
     fi
 }
 
+ensure_ssh_known_host() {
+    local host="$SERVER"
+    local kh="$SSH_DIR/known_hosts"
+    local keys_tmp match_tmp fp line
+    local pin="${LLM_SSH_HOST_KEY_FINGERPRINT:-}"
+
+    mkdir -p "$SSH_DIR"; chmod 700 "$SSH_DIR"
+
+    if [ -f "$kh" ] && ssh-keygen -F "$host" -f "$kh" >/dev/null 2>&1; then
+        log "SSH host key for $host already trusted in $kh"
+        return 0
+    fi
+
+    if ! have ssh-keyscan; then
+        warn "ssh-keyscan not found; cannot pre-trust SSH host key for $host (the tunnel may fail with 'Host key verification failed')"
+        return 0
+    fi
+
+    keys_tmp="$(mktemp)"
+    ssh-keyscan -T 10 "$host" 2>/dev/null | awk 'NF >= 3 && $1 !~ /^#/ { print }' >"$keys_tmp" || true
+    if [ ! -s "$keys_tmp" ]; then
+        rm -f "$keys_tmp"
+        warn "could not fetch SSH host key for $host; the tunnel may fail with 'Host key verification failed' until this succeeds (re-run install.sh once $host is reachable)"
+        return 0
+    fi
+
+    if [ -n "$pin" ]; then
+        match_tmp="$(mktemp)"
+        while IFS= read -r line; do
+            fp="$(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}')"
+            if [ "$fp" = "$pin" ]; then
+                printf '%s\n' "$line" >>"$match_tmp"
+            fi
+        done <"$keys_tmp"
+        if [ ! -s "$match_tmp" ]; then
+            warn "SSH host key for $host does not match pinned fingerprint $pin; refusing to trust it"
+            while IFS= read -r line; do
+                fp="$(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null || true)"
+                [ -n "$fp" ] && warn "  offered: $fp"
+            done <"$keys_tmp"
+            rm -f "$keys_tmp" "$match_tmp"
+            return 0
+        fi
+        mv "$match_tmp" "$keys_tmp"
+    fi
+
+    [ -f "$kh" ] || : >"$kh"
+    if [ -s "$kh" ] && [ -n "$(tail -c 1 "$kh" 2>/dev/null)" ]; then
+        printf '\n' >>"$kh"
+    fi
+    cat "$keys_tmp" >>"$kh"
+    chmod 644 "$kh"
+    while IFS= read -r line; do
+        fp="$(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null || true)"
+        [ -n "$fp" ] && log "trusted SSH host key for $host: $fp"
+    done <"$keys_tmp"
+    rm -f "$keys_tmp"
+}
+
 stop_local_broker() {
     local pidfile pid label
     for label in tunnel broker; do

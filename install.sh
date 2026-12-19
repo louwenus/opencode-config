@@ -276,6 +276,7 @@ SSH_DIR="$HOME/.ssh"
 mkdir -p "$SSH_DIR"; chmod 700 "$SSH_DIR"
 touch "$SSH_DIR/config"; chmod 600 "$SSH_DIR/config"
 ensure_ssh_host_config
+ensure_ssh_known_host
 
 # --- 4. local approval broker -------------------------------------------
 setup_local_broker

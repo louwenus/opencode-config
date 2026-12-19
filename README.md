@@ -240,7 +240,11 @@ the terminal), backs up the existing `~/.config/opencode` to
 `/tmp/opencode/backup-<timestamp>`, installs config/agents/plugins, removes
 stale agent files not in the bundle, fetches the bearer key if missing,
 installs/starts the local approval broker, adds the `LocalCommand` to the
-server `Host` block in `~/.ssh/config`, and syncs the same config to the
+server `Host` block in `~/.ssh/config`, pre-trusts the server's SSH host key
+in `~/.ssh/known_hosts` via `ssh-keyscan` (the tunnel daemon and broker run
+`ssh` with `BatchMode=yes` and otherwise abort with `Host key verification
+failed`; set `LLM_SSH_HOST_KEY_FINGERPRINT=SHA256:...` to require a pinned
+fingerprint), and syncs the same config to the
 `llm` account on the server (`server/install-llm-config.sh`). The local broker
 binary is built from `server/rust/` with cargo when available, else copied
 from `/usr/local/lib/opencode/local-broker` on the server if present.
