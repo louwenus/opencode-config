@@ -37,10 +37,10 @@ If you have no rustup default at all, nightly is used for both.
 | `/usr/local/lib/opencode/askpass-client` | forwards sudo password prompts to the local broker |
 | `/usr/local/lib/opencode/bin/sudo` | Rust `sudo` shim for the `llm` agent |
 | `/usr/local/lib/opencode/run-opencode` | Rust helper: switches to `llm`, sets launcher env |
-| `/usr/local/lib/opencode/session-run` | setuid-root Rust helper: ID-maps a project under the launcher's home for the session, then drops to `llm` |
+| `/usr/local/lib/opencode/session-run` | setuid-root Rust helper: ID-maps a project strictly below the launcher's home for the session, then drops to `llm` |
 | `/usr/local/lib/opencode/askpass.sh` | visual/TTY sudo password helper |
 | `/home/llm/.config/opencode/docs/` | on-demand agent docs (index, sudo, sudo-debug, platform, hosts) |
-| `/run/opencode` | sticky shared runtime; stable per-workspace dirs under `/run/opencode/workspaces/<key>` keep launcher-only broker files separate from the `state/` workspace `XDG_STATE_HOME`; created at boot |
+| `/run/opencode` | sticky shared runtime; stable per-workspace dirs under `/run/opencode/workspaces/<key>` keep launcher-only broker files separate from the `state/` workspace `XDG_STATE_HOME` and `state/data/` workspace `XDG_DATA_HOME`; created at boot |
 | `/etc/sudoers.d/50-llm` | `%llm ALL=(llm) NOPASSWD: ALL` |
 | `tmp-ram` (optional) | RAM-backed `/tmp`, disk shadow at `/var/tmp/tmp-shadow` |
 
@@ -52,18 +52,23 @@ private mount namespace with an ID-mapped view of that directory: the launcher
 UID/GID and `llm` UID/GID are swapped, so files created through the mount are
 stored on disk owned by the launcher while the process still runs as `llm`.
 The rest of the launcher's home is hidden inside that namespace; commands run
-through the broker still see the real home. `run-opencode` starts one shared
-OpenCode background service per workspace (`serve --service --port 0`) in a
-detached session with `XDG_STATE_HOME` pointing at its `state/` subdirectory;
-closing the TUI leaves the service attached to its private mount namespace,
-and a later launch in the same directory reconnects to it through the stable
-workspace `service.json` and broker metadata. If the helper or ID-mapped mounts
-are unavailable, the wrapper falls back to the normal `sudo -u llm` launch. The
-agent's `sudo` shim sends requests to that broker. The broker shows
+through the broker still see the real home. `run-opencode` starts one OpenCode
+background service per workspace (`serve --service --port 0`) in a detached
+session with `XDG_STATE_HOME` pointing at its `state/` subdirectory and
+`XDG_DATA_HOME` at `state/data/` so sessions, permissions, logs and plugin
+storage are isolated per workspace/user; closing the TUI leaves the service
+attached to its private mount namespace, and a later launch in the same
+directory reconnects to it through the stable workspace `service.json` and
+broker metadata. If the helper or ID-mapped mounts are unavailable, or the
+requested directory is not readable by `llm` (including launching in a
+launcher home that `llm` cannot enter), the wrapper keeps the workspace
+state/data and falls back to the normal `sudo -u llm` launch in
+`/home/llm/<launcher-user>`. The agent's `sudo` shim
+sends requests to that broker. The broker shows
 the actual command (not the sudo wrapper arguments) and offers **Approve once**,
 **Deny**, **Accept for 10 min**. If the session cwd is not enterable by the
-launcher (normally `/home/llm`), the command runs in the launcher's home
-instead of failing with a permission error.
+launcher (normally `/home/llm` or `/home/llm/<user>`), the command runs in the
+launcher's home instead of failing with a permission error.
 The 10-minute window is separate from sudo's own authentication cache; sudo may
 still prompt through the launcher's configured key/touch/password flow.
 

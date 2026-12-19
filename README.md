@@ -121,28 +121,38 @@ when the launcher's sudo rules permit it, with the same approval and
 authentication path. The broker shows the exact command (not the sudo wrapper
 arguments) and offers Approve once / Deny / Accept for 10 min. Commands
 requested without an explicit `-D <dir>` run in the launcher's home when the
-session cwd (`/home/llm`) is not enterable by the launcher. When launched in a
-directory strictly below the launcher's home, a setuid-root `session-run`
-helper exposes just that subtree through a private ID-mapped mount
-(launcher UID/GID ↔ `llm` UID/GID), so new files remain launcher-owned while
-the process still runs as `llm`; the rest of the home stays hidden inside the
-session. Sudo's own authentication (password, forwarded key, fingerprint) is
-separate and unchanged.
+session cwd (`/home/llm` or `/home/llm/<user>`) is not enterable by the
+launcher. When launched in a directory strictly below the launcher's home (but
+not the home directory itself), a setuid-root `session-run` helper exposes
+just that subtree through a private ID-mapped mount (launcher UID/GID ↔ `llm`
+UID/GID), so new files remain launcher-owned while the process still runs as
+`llm`; the rest of the home stays hidden inside the session. Launching in the
+home directory itself keeps the normal fallback behavior. Sudo's own
+authentication (password, forwarded key, fingerprint) is separate and
+unchanged.
 
-### Shared per-workspace OpenCode server
+### Per-workspace OpenCode server and data isolation
 
 Each launch reuses a stable workspace runtime directory under
 `/run/opencode/workspaces/<key>` (derived from the launcher UID, canonical cwd
 and directory inode). Broker files live in that launcher-owned directory; its
-`state/` subdirectory is the workspace's `XDG_STATE_HOME`. The launcher reuses
-a live workspace broker socket/token there or starts a new persistent broker
-and atomically replaces `launcher.json`; `run-opencode` starts the workspace's
+`state/` subdirectory is the workspace's `XDG_STATE_HOME`, and `state/data/`
+is its `XDG_DATA_HOME` (isolating the OpenCode database, sessions, saved
+permissions, logs, plugin storage, tool output, snapshots and shell state per
+workspace/user). Because the workspace key includes the launcher UID and the
+workspace state is kept even on fallback, a shared service process is not
+normally reachable by another launcher user. The launcher reuses a live
+workspace broker socket/token there or starts a new persistent broker and
+atomically replaces `launcher.json`; `run-opencode` starts the workspace's
 OpenCode background service detached with `serve --service --port 0` when it
 is not already healthy, then execs the TUI client. Closing the TUI detaches
 the client while the service keeps its private ID-mapped mount namespace;
 launching OpenCode again in the same directory reconnects to that service
 through the workspace `opencode/service.json` and naturally picks up the
-current broker metadata.
+current broker metadata. If the session helper or ID-mapped mounts are
+unavailable, or the launch directory is not readable by `llm`, the wrapper
+falls back to `/home/llm/<launcher-user>` while keeping the workspace state
+and data isolation.
 
 Agent instructions are split into a tiny always-loaded pointer
 (`~/.config/opencode/docs/AGENT_RULES.md`, referenced from `opencode.json`

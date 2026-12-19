@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -76,6 +76,22 @@ fn lock_start_file(path: &Path) -> Result<fs::File, String> {
         }
         return Err(format!("cannot lock {}: {error}", path.display()));
     }
+}
+
+fn launcher_fallback_dir(llm_home: &str, info: &LauncherInfo) -> Result<PathBuf, String> {
+    let name = passwd_by_uid(info.uid)
+        .map(|pw| pw.name)
+        .filter(|name| {
+            !name.is_empty()
+                && name != "."
+                && name != ".."
+                && name.bytes().all(|byte| byte != b'/' && byte != 0)
+        })
+        .ok_or_else(|| format!("cannot resolve launcher username for uid {}", info.uid))?;
+    let path = Path::new(llm_home).join(name);
+    fs::create_dir_all(&path)
+        .map_err(|error| format!("cannot create fallback directory {}: {error}", path.display()))?;
+    Ok(path)
 }
 
 fn should_ensure_service(rest: &[String]) -> bool {
@@ -238,11 +254,19 @@ fn main() {
             .unwrap_or_else(|_| "/".to_string())
     });
     let llm_home = home_for(LLM_USER).unwrap_or_else(|| "/home/llm".to_string());
-    let mut workspace_state: Option<PathBuf> = state_dir.map(PathBuf::from);
+    let workspace_state: Option<PathBuf> = state_dir.map(PathBuf::from);
+    let fallback_dir = || -> PathBuf {
+        match launcher_fallback_dir(&llm_home, &info) {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!("opencode: {error}");
+                std::process::exit(1);
+            }
+        }
+    };
     if env::var_os("OPENCODE_SESSION_MAPPING_FAILED").is_some() {
         env::remove_var("OPENCODE_SESSION_MAPPING_FAILED");
-        workspace_state = None;
-        let fallback = PathBuf::from(&llm_home);
+        let fallback = fallback_dir();
         if let Err(error) = env::set_current_dir(&fallback) {
             eprintln!(
                 "opencode: cannot change to {}: {error}",
@@ -251,32 +275,43 @@ fn main() {
             std::process::exit(1);
         }
     } else {
-        let mut started_in = PathBuf::from(&requested);
+        let started_in = PathBuf::from(&requested);
         if env::set_current_dir(&started_in).is_err() {
-            started_in = PathBuf::from(&llm_home);
-            workspace_state = None;
-            if let Err(error) = env::set_current_dir(&started_in) {
+            let fallback = fallback_dir();
+            eprintln!(
+                "opencode: warning: cannot enter {}; starting in {}.",
+                started_in.display(),
+                fallback.display()
+            );
+            if let Err(error) = env::set_current_dir(&fallback) {
                 eprintln!(
                     "opencode: cannot change to {}: {error}",
-                    started_in.display()
+                    fallback.display()
                 );
                 std::process::exit(1);
             }
-        }
-        let readable = CString::new(".")
-            .ok()
-            .map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) } == 0)
-            .unwrap_or(false);
-        if !readable {
-            eprintln!(
-                "opencode: warning: {} is not readable by llm; starting in {}.\n\
-                 opencode: use 'sudo -u {}' for files owned by the launcher.",
-                started_in.display(),
-                llm_home,
-                info.user
-            );
-            let _ = env::set_current_dir(&llm_home);
-            workspace_state = None;
+        } else {
+            let readable = CString::new(".")
+                .ok()
+                .map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) } == 0)
+                .unwrap_or(false);
+            if !readable {
+                let fallback = fallback_dir();
+                eprintln!(
+                    "opencode: warning: {} is not readable by llm; starting in {}.\n\
+                     opencode: use 'sudo -u {}' for files owned by the launcher.",
+                    started_in.display(),
+                    fallback.display(),
+                    info.user
+                );
+                if let Err(error) = env::set_current_dir(&fallback) {
+                    eprintln!(
+                        "opencode: cannot change to {}: {error}",
+                        fallback.display()
+                    );
+                    std::process::exit(1);
+                }
+            }
         }
     }
 
@@ -286,6 +321,23 @@ fn main() {
     env::set_var("OPENCODE_SESSION_DIR", &info.session_dir);
     if let Some(state) = &workspace_state {
         env::set_var("XDG_STATE_HOME", state);
+        let data_home = state.join("data");
+        if let Err(error) = fs::create_dir_all(&data_home) {
+            eprintln!(
+                "opencode: cannot create workspace data directory {}: {error}",
+                data_home.display()
+            );
+            std::process::exit(1);
+        }
+        if let Err(error) = fs::set_permissions(&data_home, fs::Permissions::from_mode(0o700)) {
+            eprintln!(
+                "opencode: cannot set permissions on workspace data directory {}: {error}",
+                data_home.display()
+            );
+            std::process::exit(1);
+        }
+        env::set_var("XDG_DATA_HOME", &data_home);
+        env::remove_var("OPENCODE_DB");
     }
     let path = env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
     env::set_var("PATH", format!("{}/bin:{path}", lib.display()));
