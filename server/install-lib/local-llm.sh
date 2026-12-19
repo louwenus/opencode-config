@@ -46,7 +46,7 @@ setup_local_llm() {
         "$lhome/.config" "$lhome/.ssh" "$lhome/.local" "$lhome/.opencode"
 
     if [ -d "$lcfg" ] && [ -n "$(ls -A "$lcfg" 2>/dev/null)" ]; then
-        local llm_backup="/tmp/opencode/backup-llm-$STAMP"
+        local llm_backup="${BACKUP_ROOT:-/tmp/opencode}/backup-llm-$STAMP"
         run_root "back up the local llm OpenCode config" mkdir -p "$llm_backup"
         run_root "copy the local llm OpenCode config backup" cp -a "$lcfg/." "$llm_backup/"
         log "backed up existing local llm config -> $llm_backup"

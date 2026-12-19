@@ -22,7 +22,12 @@ SERVER="${LLM_SERVER:-deserts.mwaaa.fr}"
 ME="$(id -un)"
 DEST="${HOME}/.config/opencode"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP="/tmp/opencode/backup-$STAMP"
+BACKUP_ROOT="${TMPDIR:-/tmp}/opencode"
+if ! { mkdir -p "$BACKUP_ROOT" && [ -w "$BACKUP_ROOT" ]; } 2>/dev/null; then
+    BACKUP_ROOT="${TMPDIR:-/tmp}/opencode-$(id -u)"
+    mkdir -p "$BACKUP_ROOT"
+fi
+BACKUP="$BACKUP_ROOT/backup-$STAMP"
 LOCAL_LLM=auto
 CONFIGURE_TMP=ask
 LOCAL_BROKER=yes

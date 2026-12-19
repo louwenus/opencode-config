@@ -237,7 +237,9 @@ opencode service restart    # or restart the TUI
 
 `install.sh` writes its full output to `./log` in the repo checkout (and to
 the terminal), backs up the existing `~/.config/opencode` to
-`/tmp/opencode/backup-<timestamp>`, installs config/agents/plugins, removes
+`/tmp/opencode/backup-<timestamp>` (or
+`${TMPDIR:-/tmp}/opencode-<uid>/backup-<timestamp>` when `/tmp/opencode` is not
+writable), installs config/agents/plugins, removes
 stale agent files not in the bundle, fetches the bearer key if missing,
 installs/starts the local approval broker, adds the `LocalCommand` to the
 server `Host` block in `~/.ssh/config`, pre-trusts the server's SSH host key
