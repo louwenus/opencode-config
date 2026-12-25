@@ -40,7 +40,8 @@ If you have no rustup default at all, nightly is used for both.
 | `/usr/local/lib/opencode/session-run` | setuid-root Rust helper: ID-maps a project strictly below the launcher's home for the session, then drops to `llm` |
 | `/usr/local/lib/opencode/askpass.sh` | visual/TTY sudo password helper |
 | `/home/llm/.config/opencode/docs/` | on-demand agent docs (index, sudo, sudo-debug, platform, hosts) |
-| `/run/opencode` | sticky shared runtime; stable per-workspace dirs under `/run/opencode/workspaces/<key>` keep launcher-only broker files separate from the `state/` workspace `XDG_STATE_HOME` and `state/data/` workspace `XDG_DATA_HOME`; created at boot |
+| `/run/opencode` | sticky shared runtime; stable per-workspace dirs under `/run/opencode/workspaces/<key>` hold launcher-only broker files (`broker.log`, socket, `launcher.json`); recreated at boot |
+| `/home/llm/sessions` | persistent private (`0700`) OpenCode state: per-workspace `<key>/` is `XDG_STATE_HOME` and `<key>/data/` is `XDG_DATA_HOME`; `/home/llm/sessions/shared/<launcher-user>/credentials.json` (`0600`) mirrors `/connect` credentials shared by that launcher user's workspaces |
 | `/etc/sudoers.d/50-llm` | `%llm ALL=(llm) NOPASSWD: ALL` |
 | `tmp-ram` (optional) | RAM-backed `/tmp`, disk shadow at `/var/tmp/tmp-shadow` |
 
@@ -54,17 +55,20 @@ stored on disk owned by the launcher while the process still runs as `llm`.
 The rest of the launcher's home is hidden inside that namespace; commands run
 through the broker still see the real home. `run-opencode` starts one OpenCode
 background service per workspace (`serve --service --port 0`) in a detached
-session with `XDG_STATE_HOME` pointing at its `state/` subdirectory and
-`XDG_DATA_HOME` at `state/data/` so sessions, permissions, logs and plugin
-storage are isolated per workspace/user; closing the TUI leaves the service
-attached to its private mount namespace, and a later launch in the same
-directory reconnects to it through the stable workspace `service.json` and
-broker metadata. If the helper or ID-mapped mounts are unavailable, or the
-requested directory is not readable by `llm` (including launching in a
-launcher home that `llm` cannot enter), the wrapper keeps the workspace
-state/data and falls back to the normal `sudo -u llm` launch in
-`/home/llm/<launcher-user>`. The agent's `sudo` shim
-sends requests to that broker. The broker shows
+session with `XDG_STATE_HOME` under `/home/llm/sessions/<key>/` and
+`XDG_DATA_HOME` at `/home/llm/sessions/<key>/data/` so sessions, permissions,
+logs and plugin storage are isolated per workspace/user and survive reboots;
+closing the TUI leaves the service attached to its private mount namespace,
+and a later launch in the same directory reconnects to it through the stable
+workspace `service.json` and broker metadata. The `shared-credentials` plugin
+syncs OpenCode `/connect` credentials through `/api/credential` into
+`/home/llm/sessions/shared/<launcher-user>/credentials.json` so all workspaces
+of that launcher user share credentials without sharing their databases. If
+the helper or ID-mapped mounts are unavailable, or the requested directory is
+not readable by `llm` (including launching in a launcher home that `llm`
+cannot enter), the wrapper keeps the workspace state/data and falls back to
+the normal `sudo -u llm` launch in `/home/llm/<launcher-user>`. The agent's
+`sudo` shim sends requests to that broker. The broker shows
 the actual command (not the sudo wrapper arguments) and offers **Approve once**,
 **Deny**, **Accept for 10 min**. If the session cwd is not enterable by the
 launcher (normally `/home/llm` or `/home/llm/<user>`), the command runs in the
@@ -86,8 +90,8 @@ cd ~/remote
 
 Run it as yourself, **not** with `sudo`. Cargo builds as you in
 `$HOME/.cache/opencode-llm/target`; the script calls `sudo` only for the
-root-owned install steps (binaries, sudo policy, `/run/opencode`, boot files,
-and the `llm` config/rustup changes).
+root-owned install steps (binaries, sudo policy, `/run/opencode`,
+`/home/llm/sessions`, boot files, and the `llm` config/rustup changes).
 
 The script logs every sudo command and why, backs up changed files under
 `/var/backups/opencode/server-<timestamp>`, and validates the sudoers fragment
@@ -187,11 +191,17 @@ above if not.
 ## Testing
 
 For component tests only, the launcher honours `OPENCODE_RUN_DIR`,
-`OPENCODE_LIB`, `OPENCODE_SESSION_HELPER` and `OPENCODE_SUDO_BIN`, the broker accepts
+`OPENCODE_LIB`, `OPENCODE_SESSION_HELPER`, `OPENCODE_SUDO_BIN` and
+`OPENCODE_SESSIONS_DIR` (absolute persistent workspace root; the shared
+credentials root follows it as `shared/<launcher-user>`), the broker accepts
 `--test-approve approve|deny|10min`, and the local broker accepts
 `--socket PATH --pid-file PATH --test-approve approve|deny|10min|unavailable`
 and `--test-askpass PASSWORD`.
 `OPENCODE_LOCAL_BROKER_SOCKET` overrides the socket path and
 `OPENCODE_LOCAL_BROKER_DISABLED=1` disables forwarding to the local broker.
-These are development overrides; production uses `/run/opencode` and
-`/usr/local/lib/opencode`.
+The shared-credentials plugin also honours
+`OPENCODE_SHARED_STATE_DIR` (normally passed by `run-opencode`),
+`OPENCODE_SHARED_CREDENTIALS_POLL_MS` and
+`OPENCODE_SHARED_CREDENTIALS_DISABLED=1`. These are development overrides;
+production uses `/run/opencode`, `/usr/local/lib/opencode` and
+`/home/llm/sessions`.

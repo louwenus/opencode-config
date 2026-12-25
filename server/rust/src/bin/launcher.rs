@@ -92,8 +92,39 @@ fn session_mapped_cwd(user: &str, cwd: &Path) -> Option<PathBuf> {
 }
 
 struct WorkspacePaths {
+    /// Transient broker runtime directory under /run.
     base: PathBuf,
+    /// Persistent OpenCode state directory under the llm home.
     state: PathBuf,
+    /// Persistent per-launcher shared state directory under llm home.
+    shared: PathBuf,
+}
+
+fn workspace_state_root() -> Result<PathBuf, String> {
+    if let Some(value) = env::var_os("OPENCODE_SESSIONS_DIR") {
+        let path = PathBuf::from(value);
+        if !path.is_absolute() {
+            return Err("OPENCODE_SESSIONS_DIR must be an absolute path".to_string());
+        }
+        return Ok(path);
+    }
+    let home = home_for(LLM_USER)
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| format!("cannot resolve home directory for {LLM_USER}"))?;
+    Ok(PathBuf::from(home).join("sessions"))
+}
+
+fn workspace_shared_root(user: &str) -> Result<PathBuf, String> {
+    if user.is_empty()
+        || user == "."
+        || user == ".."
+        || user.bytes().any(|byte| byte == b'/' || byte == 0)
+    {
+        return Err("launcher username is not a safe directory name".to_string());
+    }
+    // Workspace keys are 16 hex characters, so the reserved `shared/`
+    // namespace cannot collide with a per-workspace state directory.
+    Ok(workspace_state_root()?.join("shared").join(user))
 }
 
 fn open_dir_path(path: &Path) -> Result<OwnedFd, String> {
@@ -199,6 +230,7 @@ fn prepare_workspace_paths(
     uid: u32,
     llm_gid: u32,
     cwd: &Path,
+    user: &str,
 ) -> Result<WorkspacePaths, String> {
     let canonical = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let key = workspace_key(uid, &canonical);
@@ -224,17 +256,10 @@ fn prepare_workspace_paths(
     }
     fchown_fd(base_fd.as_raw_fd(), uid, llm_gid)?;
     fchmod_fd(base_fd.as_raw_fd(), 0o750)?;
-    mkdirat_dir(base_fd.as_raw_fd(), "state", 0o700)?;
-    let state_fd = openat_dir(base_fd.as_raw_fd(), "state")?;
-    let state_stat = fstat_fd(state_fd.as_raw_fd())?;
-    if state_stat.st_uid != uid {
-        return Err("workspace state directory has unexpected owner".to_string());
-    }
-    fchown_fd(state_fd.as_raw_fd(), uid, llm_gid)?;
-    fchmod_fd(state_fd.as_raw_fd(), 0o2770)?;
     let base = run_dir.join("workspaces").join(&key);
-    let state = base.join("state");
-    Ok(WorkspacePaths { base, state })
+    let state = workspace_state_root()?.join(&key);
+    let shared = workspace_shared_root(user)?;
+    Ok(WorkspacePaths { base, state, shared })
 }
 
 fn lock_broker_start(path: &Path) -> Result<fs::File, String> {
@@ -369,10 +394,11 @@ fn main() {
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let workspace = prepare_workspace_paths(&run_dir, uid, llm_gid, &cwd)
-        .unwrap_or_else(|e| fail(&format!("cannot prepare workspace runtime directory: {e}")));
+    let workspace = prepare_workspace_paths(&run_dir, uid, llm_gid, &cwd, &user)
+        .unwrap_or_else(|e| fail(&format!("cannot prepare workspace paths: {e}")));
     let sdir = workspace.base.clone();
     let state_dir = workspace.state.clone();
+    let shared_dir = workspace.shared.clone();
     let _broker_lock = lock_broker_start(&sdir.join("broker.lock"))
         .unwrap_or_else(|e| fail(&format!("cannot serialize workspace broker startup: {e}")));
 
@@ -514,6 +540,8 @@ fn main() {
                 .arg(&lib)
                 .arg("--state-dir")
                 .arg(&state_dir)
+                .arg("--shared-dir")
+                .arg(&shared_dir)
                 .arg("--")
                 .args(&args);
             let error = cmd.exec();
@@ -551,6 +579,8 @@ fn main() {
         .arg(&lib)
         .arg("--state-dir")
         .arg(&state_dir)
+        .arg("--shared-dir")
+        .arg(&shared_dir)
         .arg("--")
         .args(&args);
     let error = cmd.exec();

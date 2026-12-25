@@ -131,28 +131,46 @@ home directory itself keeps the normal fallback behavior. Sudo's own
 authentication (password, forwarded key, fingerprint) is separate and
 unchanged.
 
-### Per-workspace OpenCode server and data isolation
+### Per-workspace OpenCode server, persistent state and shared credentials
 
 Each launch reuses a stable workspace runtime directory under
 `/run/opencode/workspaces/<key>` (derived from the launcher UID, canonical cwd
-and directory inode). Broker files live in that launcher-owned directory; its
-`state/` subdirectory is the workspace's `XDG_STATE_HOME`, and `state/data/`
-is its `XDG_DATA_HOME` (isolating the OpenCode database, sessions, saved
+and directory inode). Broker files live in that launcher-owned directory.
+Persistent workspace state lives under `/home/llm/sessions/<key>`: the key is
+the workspace's `XDG_STATE_HOME`, and `/home/llm/sessions/<key>/data` is its
+`XDG_DATA_HOME` (isolating the OpenCode database, sessions, saved
 permissions, logs, plugin storage, tool output, snapshots and shell state per
-workspace/user). Because the workspace key includes the launcher UID and the
-workspace state is kept even on fallback, a shared service process is not
-normally reachable by another launcher user. The launcher reuses a live
-workspace broker socket/token there or starts a new persistent broker and
-atomically replaces `launcher.json`; `run-opencode` starts the workspace's
-OpenCode background service detached with `serve --service --port 0` when it
-is not already healthy, then execs the TUI client. Closing the TUI detaches
-the client while the service keeps its private ID-mapped mount namespace;
+workspace/user). Because `/run` is tmpfs, this state survives reboots, and
+because the workspace key includes the launcher UID and the workspace state is
+kept even on fallback, a shared service process is not normally reachable by
+another launcher user. `/home/llm/sessions` and each workspace directory are
+private (`0700`) and owned by `llm`. The launcher reuses a live workspace
+broker socket/token there or starts a new persistent broker and atomically
+replaces `launcher.json`; `run-opencode` starts the workspace's OpenCode
+background service detached with `serve --service --port 0` when it is not
+already healthy, then execs the TUI client. Closing the TUI detaches the
+client while the service keeps its private ID-mapped mount namespace;
 launching OpenCode again in the same directory reconnects to that service
 through the workspace `opencode/service.json` and naturally picks up the
 current broker metadata. If the session helper or ID-mapped mounts are
 unavailable, or the launch directory is not readable by `llm`, the wrapper
 falls back to `/home/llm/<launcher-user>` while keeping the workspace state
 and data isolation.
+
+Per-launcher shared state lives under
+`/home/llm/sessions/shared/<launcher-user>/` (the reserved `shared/`
+namespace cannot collide with a 16-hex workspace key). The
+`shared-credentials` plugin mirrors OpenCode `/connect` credentials, which
+v2 stores in each workspace's SQLite database, through the workspace server's
+`/api/credential` routes to
+`/home/llm/sessions/shared/<launcher-user>/credentials.json` (mode `0600`,
+the same array format as `opencode auth export`/`import`). Other workspaces of
+the same launcher user poll and import additions, removals, label/value
+updates and the active credential switch within a few seconds, while keeping
+their own sessions, permissions, logs and plugin data separate. All launcher
+processes run as OS user `llm`, so this partition is by launcher username,
+not by OS-level permissions; set `OPENCODE_SHARED_CREDENTIALS_DISABLED=1` to
+disable syncing.
 
 Agent instructions are split into a tiny always-loaded pointer
 (`~/.config/opencode/docs/AGENT_RULES.md`, referenced from `opencode.json`
@@ -213,7 +231,7 @@ broker logs to `/run/opencode/workspaces/*/broker.log` on the server.
 
 The privileged one-time setup (Rust launcher/distant broker/local broker/sudo
 shim/askpass helper/native `opencode-gui` dialog, `/run/opencode`,
-`%llm ALL=(llm) NOPASSWD: ALL`) lives in `server/`. The machine must already
+`/home/llm/sessions`, `%llm ALL=(llm) NOPASSWD: ALL`) lives in `server/`. The machine must already
 have the `llm` user and group (the client `./install.sh --local-llm` can
 create them):
 

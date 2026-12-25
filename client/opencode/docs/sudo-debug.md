@@ -42,7 +42,7 @@ broker log and the returned error instead.
   answered; batch pending commands instead of retrying.
 - Error `approval required but -n was used`: `-n` does not pop up a prompt;
   omit `-n` when approval is needed.
-- Server session log: `/run/opencode/session-*/broker.log`
+- Server workspace broker log: `/run/opencode/workspaces/<key>/broker.log`
 - Client local broker log: `~/.local/state/opencode/local-broker.log`
 - Set `OPENCODE_LOCAL_BROKER_DISABLED=1` to bypass the local approval/askpass
   broker and fall back to the server-side display/TTY prompt.

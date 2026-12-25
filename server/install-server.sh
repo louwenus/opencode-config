@@ -303,6 +303,9 @@ else
     log "WARNING: unknown init system; created /run/opencode now (recreate it at boot)"
 fi
 
+log "why: persistent OpenCode workspace state and shared credentials need a private llm-owned directory"
+run_root "create /home/llm/sessions" install -d -m 0700 -o llm -g llm "$LLM_HOME/sessions"
+
 # --- sudo policy ---------------------------------------------------------
 log "why: members of group llm must be able to run OpenCode as llm without a password"
 TMP_SUDO="$(mktemp)"
@@ -453,7 +456,8 @@ fi
 
 run_root "fix llm home managed directory ownership" sh -c \
     'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ \
-    "$LLM_HOME/.config" "$LLM_HOME/.ssh" "$LLM_HOME/.local" "$LLM_HOME/.opencode"
+    "$LLM_HOME/.config" "$LLM_HOME/.ssh" "$LLM_HOME/.local" "$LLM_HOME/.opencode" "$LLM_HOME/sessions"
+run_root "ensure /home/llm/sessions is private" chmod 0700 "$LLM_HOME/sessions"
 
 echo
 log "server setup complete (built as $USER_NAME, installed with sudo)"

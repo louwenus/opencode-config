@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -125,6 +125,27 @@ fn should_ensure_service(rest: &[String]) -> bool {
     }
 }
 
+fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    match builder.create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("cannot create {}: {error}", path.display())),
+    }
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!("{} is not a directory", path.display()));
+    }
+    if metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(format!("{} is not owned by the current user", path.display()));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("cannot set permissions on {}: {error}", path.display()))?;
+    Ok(())
+}
+
 fn ensure_workspace_service(real: &str, state_dir: &Path) -> Result<(), String> {
     if !state_dir.is_dir() {
         return Err(format!("workspace state directory {} is missing", state_dir.display()));
@@ -199,6 +220,7 @@ fn main() {
     let mut real: Option<String> = None;
     let mut cwd: Option<String> = None;
     let mut state_dir: Option<String> = None;
+    let mut shared_dir: Option<String> = None;
     let mut lib = PathBuf::from(LIB);
     let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
@@ -225,6 +247,10 @@ fn main() {
             "--state-dir" => {
                 i += 1;
                 state_dir = args.get(i).cloned();
+            }
+            "--shared-dir" => {
+                i += 1;
+                shared_dir = args.get(i).cloned();
             }
             "--" => {
                 rest.extend_from_slice(&args[i + 1..]);
@@ -320,24 +346,43 @@ fn main() {
     env::set_var("OPENCODE_LAUNCHER_UID", info.uid.to_string());
     env::set_var("OPENCODE_SESSION_DIR", &info.session_dir);
     if let Some(state) = &workspace_state {
-        env::set_var("XDG_STATE_HOME", state);
-        let data_home = state.join("data");
-        if let Err(error) = fs::create_dir_all(&data_home) {
-            eprintln!(
-                "opencode: cannot create workspace data directory {}: {error}",
-                data_home.display()
-            );
+        if let Err(error) = ensure_private_dir(state) {
+            eprintln!("opencode: cannot prepare workspace state directory: {error}");
             std::process::exit(1);
         }
-        if let Err(error) = fs::set_permissions(&data_home, fs::Permissions::from_mode(0o700)) {
-            eprintln!(
-                "opencode: cannot set permissions on workspace data directory {}: {error}",
-                data_home.display()
-            );
+        env::set_var("XDG_STATE_HOME", state);
+        let data_home = state.join("data");
+        if let Err(error) = ensure_private_dir(&data_home) {
+            eprintln!("opencode: cannot prepare workspace data directory: {error}");
             std::process::exit(1);
         }
         env::set_var("XDG_DATA_HOME", &data_home);
         env::remove_var("OPENCODE_DB");
+        let shared_home = match shared_dir.as_deref() {
+            Some(value) => PathBuf::from(value),
+            None => {
+                let valid_user = !info.user.is_empty()
+                    && info.user != "."
+                    && info.user != ".."
+                    && info.user
+                        .bytes()
+                        .all(|byte| byte != b'/' && byte != 0);
+                if !valid_user {
+                    eprintln!("opencode: cannot derive shared state directory from launcher username");
+                    std::process::exit(1);
+                }
+                state
+                    .parent()
+                    .unwrap_or(state)
+                    .join("shared")
+                    .join(&info.user)
+            }
+        };
+        if let Err(error) = ensure_private_dir(&shared_home) {
+            eprintln!("opencode: cannot prepare shared state directory: {error}");
+            std::process::exit(1);
+        }
+        env::set_var("OPENCODE_SHARED_STATE_DIR", &shared_home);
     }
     let path = env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
     env::set_var("PATH", format!("{}/bin:{path}", lib.display()));
