@@ -65,6 +65,7 @@ run_as_llm() {
     fi
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+. "$HERE/install-lib/ownership.sh"
 
 backup_if_exists() {
     local dst="$1"
@@ -328,8 +329,7 @@ fi
 log "why: install the on-demand agent docs and point instructions at their index"
 LLM_CFG="$LLM_HOME/.config/opencode"
 BUNDLE_DOCS="$HERE/../client/opencode/docs"
-run_root "fix existing llm config/ownership" sh -c \
-    'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ "$LLM_CFG"
+fix_llm_ownership "fix existing llm config/ownership" "$LLM_CFG"
 if run_root "check whether $LLM_CFG exists" test -d "$LLM_CFG"; then
     if [ -d "$BUNDLE_DOCS" ]; then
         run_root "create llm docs directory" install -d -m 0755 -o llm -g llm "$LLM_CFG/docs"
@@ -384,10 +384,9 @@ PY
     else
         log "WARNING: $LLM_CFG/opencode.json not found; agent docs installed only"
     fi
-    run_root "fix existing llm .local ownership" sh -c \
-        'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ "$LLM_HOME/.local"
+    fix_llm_ownership "fix existing llm .local ownership" "$LLM_HOME/.local"
     run_as_llm "create llm .local/bin as llm" install -d -m 0755 "$LLM_HOME/.local/bin"
-    run_root "fix llm .local ownership" chown -R llm:llm "$LLM_HOME/.local"
+    fix_llm_ownership "fix llm .local ownership" "$LLM_HOME/.local"
     run_root "link the sudo shim for llm" ln -sfn /usr/local/lib/opencode/bin/sudo "$LLM_HOME/.local/bin/sudo"
     run_root "fix the sudo shim link ownership" chown -h llm:llm "$LLM_HOME/.local/bin/sudo"
     log "linked $LLM_HOME/.local/bin/sudo -> /usr/local/lib/opencode/bin/sudo"
@@ -454,8 +453,7 @@ if [ "$CONFIGURE_TMP" -eq 1 ]; then
     fi
 fi
 
-run_root "fix llm home managed directory ownership" sh -c \
-    'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ \
+fix_llm_ownership "fix llm home managed directory ownership" \
     "$LLM_HOME/.config" "$LLM_HOME/.ssh" "$LLM_HOME/.local" "$LLM_HOME/.opencode" "$LLM_HOME/sessions"
 run_root "ensure /home/llm/sessions is private" chmod 0700 "$LLM_HOME/sessions"
 

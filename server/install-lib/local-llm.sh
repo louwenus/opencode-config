@@ -1,5 +1,6 @@
 # Local llm service account setup (sourced by install.sh).
 # shellcheck shell=bash
+. "$SCRIPT_DIR/server/install-lib/ownership.sh"
 setup_local_llm() {
     log "local-llm: preparing a local llm service account on this machine"
     warn "this creates or changes the local 'llm' user and its OpenCode config."
@@ -41,8 +42,7 @@ setup_local_llm() {
     LLM_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/opencode-llm.XXXXXX")"
 
     run_root "fix llm home directory ownership" chown llm:llm "$lhome"
-    run_root "fix existing llm config/ssh/local/opencode ownership" sh -c \
-        'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ \
+    fix_llm_ownership "fix existing llm config/ssh/local/opencode ownership" \
         "$lhome/.config" "$lhome/.ssh" "$lhome/.local" "$lhome/.opencode"
 
     if [ -d "$lcfg" ] && [ -n "$(ls -A "$lcfg" 2>/dev/null)" ]; then
@@ -52,7 +52,7 @@ setup_local_llm() {
         log "backed up existing local llm config -> $llm_backup"
     fi
     run_as_llm "create llm OpenCode config directories as llm" install -d -m 0755 "$lcfg" "$lcfg/agents" "$lcfg/plugins"
-    run_root "fix llm config ownership" chown -R llm:llm "$lcfg"
+    fix_llm_ownership "fix llm config ownership" "$lcfg"
     run_root "copy the OpenCode config for llm" cp -a "$SRC/." "$lcfg/"
     for f in "$lcfg"/agents/*.md; do
         [ -e "$f" ] || continue
@@ -68,7 +68,7 @@ setup_local_llm() {
             run_root "remove stale llm doc: docs/$base" rm -f "$f"
         fi
     done
-    run_root "fix llm config ownership" chown -R llm:llm "$lcfg"
+    fix_llm_ownership "fix llm config ownership" "$lcfg"
     log "installed OpenCode config into $lcfg"
 
     # key for the llm user (MLDSA when the client supports it, else ed25519)
@@ -163,7 +163,7 @@ EOF
     fi
     if [ -n "$human_bin" ]; then
         run_as_llm "create the llm OpenCode binary directory as llm" install -d -m 0755 "$lhome/.opencode/bin"
-        run_root "fix llm .opencode ownership" chown -R llm:llm "$lhome/.opencode"
+        fix_llm_ownership "fix llm .opencode ownership" "$lhome/.opencode"
         run_root "copy the OpenCode binary for the llm account" install -m 0755 -o llm -g llm "$human_bin" "$lhome/.opencode/bin/opencode"
     elif [ ! -x "$lhome/.opencode/bin/opencode" ] && [ ! -x /usr/bin/opencode ]; then
         warn "no OpenCode binary found for llm; install OpenCode or set OPENCODE_REAL_BIN"
@@ -178,8 +178,7 @@ EOF
     else
         warn "local launcher/broker setup failed; run: $SCRIPT_DIR/server/install-server.sh"
     fi
-    run_root "fix llm home ownership after setup" sh -c \
-        'for d in "$@"; do if [ -e "$d" ]; then chown -R llm:llm "$d"; fi; done' _ \
+    fix_llm_ownership "fix llm home ownership after setup" \
         "$lhome/.config" "$lhome/.ssh" "$lhome/.local" "$lhome/.opencode"
     log "local llm setup complete (run 'opencode' from a graphical session to use the local graphical broker)"
 }
